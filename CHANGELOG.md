@@ -6,6 +6,44 @@ uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-11-29
+
+### Added
+- **Connect an AI assistant** (Settings → Browser): SwiftDL is an MCP server,
+  so Claude and other assistants can add downloads ("download this video as
+  audio") and check, pause and resume them. Settings shows the line to paste
+  into Claude Code and the config for Claude Desktop. Videos added this way
+  start at once at the quality asked for, without a window.
+- **Connect your phone** (Settings → Browser): one button turns on the
+  connection and shows a QR code. Scan it on the same Wi-Fi and the phone
+  opens SwiftDL's remote page already signed in: send links to the PC, and
+  follow, pause and resume downloads.
+- **Video extras** (Settings → General): subtitles in the languages you list,
+  embedded in the video; SponsorBlock, to mark sponsor reads as chapters or
+  cut them out; and the title, channel, chapters and thumbnail saved into the
+  file (on by default). They're added after the video is downloaded, so a
+  problem with one never fails the download.
+- **Expired links continue automatically.** When a paused or failed download's
+  link has expired, clicking the download on the website again continues it
+  from where it stopped, with the new link and the browser's fresh cookies,
+  instead of starting a new download. It only does this when the new link is
+  the same file: the same size and server version (ETag or Last-Modified), or,
+  without those, also the same name. A download that fails because its link
+  expired now says so, and says what to do.
+- **Edit the categories** (#30): Settings → General → Categories sets each
+  category's folder (a name inside the download folder, a full path anywhere,
+  or empty for the download folder itself) and its file types. Typing a file
+  type into one category takes it out of the others.
+
+## [0.5.2] - 2026-11-29
+
+### Fixed
+- **The update banner's buttons didn't respond when the download list was
+  empty** (#20). The empty-list message covered them.
+- **Taskbar progress showed only on the main window** (#28). Each download's
+  own window now shows that download's progress on its taskbar button too, so
+  it's there when the main window is closed to the tray.
+
 ## [0.5.1] - 2026-11-26
 
 ### Added

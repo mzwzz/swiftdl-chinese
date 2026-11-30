@@ -5,6 +5,7 @@
 // In a normal browser there is no Tauri; mock.ts installs a stand-in
 // backend on window.__TAURI__ before anything here runs.
 import "./mock";
+import type { Category } from "./util";
 
 export type Status = "queued" | "downloading" | "paused" | "completed" | "error";
 export type Header = [string, string];
@@ -43,6 +44,8 @@ export interface Settings {
   maxConcurrent: number;
   speedLimitKib: number;
   sortIntoCategories: boolean;
+  /** Each category's folder and extensions (Settings, #30). */
+  categories: Category[];
   askBeforeDownload: boolean;
   notifyOnComplete: boolean;
   offerExtension: boolean;
@@ -72,6 +75,12 @@ export interface Settings {
   uiScale: number;
   /** "ask", "high" (best up to 1080p), "best" or "audio". */
   videoDefault: string;
+  /** Subtitle languages to embed, like "en, hi"; empty = none. */
+  videoSubtitles: string;
+  /** SponsorBlock: "off", "mark" or "remove". */
+  videoSponsorblock: string;
+  /** Embed the title, channel, chapters and thumbnail. */
+  videoEmbedInfo: boolean;
   /** A local aria2-compatible API; applies after a restart. */
   apiEnabled: boolean;
   apiPort: number;
@@ -93,6 +102,10 @@ export interface Incoming {
 
 export interface AppState { items: Item[]; settings: Settings; pending: Incoming[]; version: string }
 export interface UpdateInfo { version: string; page: string; asset: string | null }
+/** Phone pairing: "ready" with a link and QR code, or why not. */
+export interface PhoneLink { state: "ready" | "restart" | "offline" | "off"; url: string | null; qr: string | null }
+/** The AI assistant (MCP) connection, and the program assistants start. */
+export interface AiSetup { state: "ready" | "restart" | "off"; exe: string }
 export interface ProbeInfo { filename: string; size: number | null; resumable: boolean; category: string; dir: string }
 export interface BrowserStatus { id: string; name: string; installed: boolean; autoOffer: boolean; lastSeen?: number | null }
 export interface IntegrationStatus { browsers: BrowserStatus[]; lastSeen: number | null; storeUrl: string; storeAvailable: boolean }
@@ -136,6 +149,10 @@ export interface Commands {
   open_folder: [{ id: number }, void];
   set_settings: [{ settings: Settings }, void];
   set_zoom: [{ percent: number }, void];
+  phone_link: [void, PhoneLink];
+  connect_phone: [void, PhoneLink];
+  restart_app: [void, void];
+  ai_setup: [{ enable: boolean }, AiSetup];
   open_url: [{ url: string }, void];
   extension_dir: [void, string | null];
   open_extension_folder: [void, void];

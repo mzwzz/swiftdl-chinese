@@ -92,6 +92,16 @@
 const $ = (id) => document.getElementById(id);
 let secret = "";
 try { secret = localStorage.getItem("swiftdl-remote-secret") || ""; } catch {}
+// Opened from the QR code in SwiftDL: the secret comes after the #. Keep it,
+// then take it out of the address bar so it isn't left in view or in history.
+{
+  const fromLink = new URLSearchParams(location.hash.slice(1)).get("s");
+  if (fromLink) {
+    secret = fromLink;
+    try { localStorage.setItem("swiftdl-remote-secret", secret); } catch {}
+    history.replaceState(null, "", location.pathname);
+  }
+}
 const KEYS = ["gid", "status", "totalLength", "completedLength", "downloadSpeed", "errorMessage", "files"];
 
 async function rpc(calls) {

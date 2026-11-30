@@ -3,6 +3,7 @@
 // dynamic splitting, so the UI can be developed without building Rust.
 // In the real app this file does nothing.
 import type { Item, Settings, Status, Commands } from "./api";
+import { catOf, catDir, defaultCategories } from "./util";
 
 declare global { interface Window { __video?: unknown } }
 
@@ -17,21 +18,15 @@ declare global { interface Window { __video?: unknown } }
   let nextId = 1;
   let settings: Settings = {
     downloadDir: "C:\\Users\\you\\Downloads", connections: 8, maxConcurrent: 3, speedLimitKib: 0,
-    sortIntoCategories: true, askBeforeDownload: true, notifyOnComplete: true,
-    offerExtension: true, onboardingDismissed: false, showProgressWindow: true, closeToTray: true, theme: "system", seedUntil: "stop", whenDone: "nothing", startAt: 0, proxy: "", bindAddress: "", watchClipboard: false, runAtStartup: true, extractArchives: false, debridProvider: "realdebrid", debridToken: "", uiScale: 100, videoDefault: "ask", apiEnabled: false, apiPort: 6800, apiSecret: "", apiLan: false,
+    sortIntoCategories: true, categories: defaultCategories(), askBeforeDownload: true, notifyOnComplete: true,
+    offerExtension: true, onboardingDismissed: false, showProgressWindow: true, closeToTray: true, theme: "system", seedUntil: "stop", whenDone: "nothing", startAt: 0, proxy: "", bindAddress: "", watchClipboard: false, runAtStartup: true, extractArchives: false, debridProvider: "realdebrid", debridToken: "", uiScale: 100, videoDefault: "ask", videoSubtitles: "", videoSponsorblock: "off", videoEmbedInfo: true, apiEnabled: false, apiPort: 6800, apiSecret: "", apiLan: false,
   };
   if (VIDEO) Object.assign(settings, { downloadDir: "C:\\Users\\Harsh\\Downloads", onboardingDismissed: true });
-  const catFor = (name: string) => {
-    const ext = (name.split(".").pop() || "").toLowerCase();
-    if (["zip", "rar", "7z", "gz", "iso", "xz", "tar"].includes(ext)) return "Compressed";
-    if (["pdf", "doc", "docx", "txt", "epub", "xlsx"].includes(ext)) return "Documents";
-    if (["mp3", "flac", "wav", "m4a", "ogg"].includes(ext)) return "Music";
-    if (["mp4", "mkv", "webm", "mov", "avi"].includes(ext)) return "Video";
-    if (["exe", "msi", "dmg", "deb", "apk"].includes(ext)) return "Programs";
-    if (["jpg", "png", "gif", "webp"].includes(ext)) return "Images";
-    return "Other";
-  };
-  const dirFor = (cat: string) => (settings.sortIntoCategories && cat !== "Other" ? `${settings.downloadDir}\\${cat}` : settings.downloadDir);
+  // A stand-in QR code: a grid with a few dark squares.
+  const phoneReady = () => ({ state: "ready" as const, url: `http://192.168.1.20:${settings.apiPort}/#s=${settings.apiSecret}`,
+    qr: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 21 21"><rect width="21" height="21" fill="#fff"/><path fill="#000" d="M0 0h7v7H0zM14 0h7v7h-7zM0 14h7v7H0zM9 9h3v3H9zM15 15h2v2h-2z"/></svg>` });
+  const catFor = (name: string) => catOf(name, settings.categories);
+  const dirFor = (cat: string) => catDir(settings, cat);
 
   // Each simulated download keeps a list of segments {pos, end} like the engine.
   interface Seg { start: number; pos: number; end: number; rate: number }
@@ -154,6 +149,13 @@ declare global { interface Window { __video?: unknown } }
     remove: ({ ids }) => { for (const id of ids) { const k = items.findIndex((i) => i.id === id); if (k >= 0) items.splice(k, 1); sims.delete(id); } },
     set_settings: ({ settings: s }) => { settings = s; schedule(); },
     set_zoom: ({ percent }) => { document.documentElement.style.zoom = String(percent / 100); },
+    phone_link: () => (settings.apiEnabled && settings.apiLan ? phoneReady() : { state: "off", url: null, qr: null }),
+    connect_phone: () => { Object.assign(settings, { apiEnabled: true, apiLan: true, apiSecret: settings.apiSecret || "0123456789abcdef0123456789abcdef" }); return phoneReady(); },
+    restart_app: () => location.reload(),
+    ai_setup: ({ enable }) => {
+      if (enable) Object.assign(settings, { apiEnabled: true, apiSecret: settings.apiSecret || "0123456789abcdef0123456789abcdef" });
+      return { state: settings.apiEnabled ? "ready" : "off", exe: "C:\\Program Files\\SwiftDL\\swiftdl-app.exe" };
+    },
     pick_folder: () => "C:\\Users\\you\\Desktop",
     open_file: () => {}, open_folder: () => {}, open_url: () => {}, open_extension_folder: () => {},
     extension_dir: () => "C:\\Users\\you\\AppData\\Local\\SwiftDL\\extension",

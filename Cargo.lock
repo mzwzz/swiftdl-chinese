@@ -4181,6 +4181,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "qrcode"
+version = "0.14.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d68782463e408eb1e668cf6152704bd856c78c5b6417adaee3203d8f4c1fc9ec"
+
+[[package]]
 name = "quanta"
 version = "0.12.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5238,7 +5244,7 @@ dependencies = [
 
 [[package]]
 name = "swiftdl-app"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "aes",
  "anyhow",
@@ -5246,10 +5252,12 @@ dependencies = [
  "cbc",
  "flate2",
  "futures-util",
+ "getrandom 0.3.4",
  "librqbit",
  "objc2-app-kit",
  "os_pipe",
  "percent-encoding",
+ "qrcode",
  "roxmltree",
  "serde",
  "serde_json",
@@ -5274,7 +5282,7 @@ dependencies = [
 
 [[package]]
 name = "swiftdl-cli"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -5286,7 +5294,7 @@ dependencies = [
 
 [[package]]
 name = "swiftdl-engine"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "anyhow",
  "futures-util",

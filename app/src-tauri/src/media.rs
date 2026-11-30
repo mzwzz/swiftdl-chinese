@@ -757,6 +757,51 @@ pub struct Job {
     pub dest: PathBuf,
     /// The browser's Cookie, Referer and User-Agent, when it came from one.
     pub headers: Vec<(String, String)>,
+    /// Subtitles, SponsorBlock and the like, added once the file is down.
+    pub extras: Extras,
+}
+
+/// What to add to a finished video (Settings, Video links).
+#[derive(Clone, Default, Debug)]
+pub struct Extras {
+    /// Subtitle languages to embed, like "en" or "en, hi". Empty = none.
+    pub subtitles: String,
+    /// SponsorBlock: "off", "mark" (as chapters) or "remove" (cut out).
+    pub sponsorblock: String,
+    /// The thumbnail as cover art, the title and channel, and chapters.
+    pub embed_info: bool,
+}
+
+impl Extras {
+    /// yt-dlp's options for these extras; empty when there's nothing to add.
+    pub fn args(&self, audio_only: bool) -> Vec<String> {
+        let mut a: Vec<String> = vec![];
+        if self.embed_info {
+            a.extend(["--embed-thumbnail", "--embed-metadata", "--embed-chapters"].map(String::from));
+        }
+        // Exact languages only: a pattern like "en.*" also picks YouTube's
+        // machine translations ("en-de"), which it rate-limits.
+        let langs: Vec<String> = self.subtitles.split([',', ' ', ';']).map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect();
+        if !langs.is_empty() && !audio_only {
+            let with_orig: Vec<String> = langs.iter().flat_map(|l| [l.clone(), format!("{l}-orig")]).collect();
+            a.extend(["--write-subs", "--write-auto-subs", "--embed-subs", "--sub-langs"].map(String::from));
+            a.push(with_orig.join(","));
+        }
+        match self.sponsorblock.as_str() {
+            "mark" => a.extend(["--sponsorblock-mark", "all"].map(String::from)),
+            "remove" => a.extend(["--sponsorblock-remove", "sponsor,selfpromo,interaction,intro,outro"].map(String::from)),
+            _ => {}
+        }
+        a
+    }
+
+    fn describe(&self) -> &'static str {
+        match (self.subtitles.trim().is_empty(), self.sponsorblock.as_str()) {
+            (false, _) => "Adding subtitles",
+            (true, "remove") => "Removing sponsor segments",
+            _ => "Adding title and cover",
+        }
+    }
 }
 
 /// Runs yt-dlp for one download, reporting into `progress` and `note`.
@@ -782,7 +827,7 @@ pub async fn run(client: &Client, job: Job, progress: Arc<Progress>, note: Note,
     // connections each, the way IDM does. yt-dlp is the fallback.
     if !stream {
         match direct(client, &job, &progress, &note, &cancel).await {
-            Ok(Some(done)) => return Ok(done),
+            Ok(Some(done)) => return Ok(finish(&tools, &job, done, &progress, &note, &cancel).await),
             Ok(None) => {}
             Err(e) => {
                 crate::log::line(&format!("direct download of {} failed, using yt-dlp: {e:#}", job.url));
@@ -810,10 +855,85 @@ pub async fn run(client: &Client, job: Job, progress: Arc<Progress>, note: Note,
             let size = std::fs::metadata(&job.dest).map(|m| m.len()).unwrap_or(0);
             progress.total.store(size, Ordering::Relaxed);
             progress.downloaded.store(size, Ordering::Relaxed);
-            Ok(Outcome::Completed)
+            Ok(finish(&tools, &job, Outcome::Completed, &progress, &note, &cancel).await)
         }
         Some(true) => Err(anyhow!("yt-dlp finished but the file wasn't created")),
         Some(false) => Err(anyhow!(last_error(&stderr).unwrap_or_else(|| "yt-dlp stopped with an error".into()))),
+    }
+}
+
+/// Adds the extras (subtitles, cover, SponsorBlock) to a finished video with
+/// one more yt-dlp run over it: it sees the file is already there and only
+/// post-processes it. The video is done either way, so a failure here is
+/// logged and the download still counts as complete.
+async fn finish(tools: &Tools, job: &Job, outcome: Outcome, progress: &Arc<Progress>, note: &Note, cancel: &CancellationToken) -> Outcome {
+    let audio_only = job.format.starts_with("ba");
+    let extra = job.extras.args(audio_only);
+    if !matches!(outcome, Outcome::Completed) || extra.is_empty() || is_stream_url(&job.url) || cancel.is_cancelled() {
+        return outcome;
+    }
+    set_note(note, job.extras.describe());
+    let mut cmd = command(&tools.ytdlp);
+    cmd.args(["-f", &job.format, "--no-playlist", "--no-colors", "--no-mtime", "--no-warnings"]).args(&extra);
+    if !audio_only {
+        cmd.args(["--merge-output-format", "mp4"]);
+    }
+    if let Some(dir) = &tools.ffmpeg {
+        cmd.arg("--ffmpeg-location").arg(dir);
+    }
+    add_headers(&mut cmd, &headers_for(&job.url, &job.headers, false));
+    cmd.arg("-o").arg(job.dest.to_string_lossy().replace('%', "%%"));
+    // Subtitles and the thumbnail go to a folder of their own, not beside the video.
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+    let tmp = std::env::temp_dir().join(format!("swiftdl-extras-{}-{nanos}", std::process::id()));
+    let _ = std::fs::create_dir_all(&tmp);
+    let parts = tmp.join("x.%(ext)s").to_string_lossy().into_owned();
+    cmd.arg("-o").arg(format!("subtitle:{parts}")).arg("-o").arg(format!("thumbnail:{parts}"));
+    match wait_for_lookup(&job.url).await {
+        Some(saved) => { cmd.arg("--load-info-json").arg(saved); }
+        None => { cmd.arg(&job.url); }
+    }
+    let dest = job.dest.clone();
+    // yt-dlp's thumbnail step deletes "<name>.jpg" beside the video even when it
+    // wrote the thumbnail elsewhere: keep any such file of the user's aside.
+    let kept = set_aside(&dest);
+    let ran = tauri::async_runtime::spawn_blocking(move || cmd.stdout(Stdio::null()).stderr(Stdio::piped()).output()).await;
+    match ran {
+        Ok(Ok(out)) if out.status.success() => {}
+        Ok(Ok(out)) => crate::log::line(&format!("extras for {} failed: {}", dest.display(), last_error(&String::from_utf8_lossy(&out.stderr)).unwrap_or_default())),
+        _ => crate::log::line(&format!("extras for {}: couldn't run yt-dlp", dest.display())),
+    }
+    put_back(kept);
+    let _ = std::fs::remove_dir_all(&tmp);
+    // Embedding rewrites the file, so its size may have changed.
+    if let Ok(m) = std::fs::metadata(&dest) {
+        progress.total.store(m.len(), Ordering::Relaxed);
+        progress.downloaded.store(m.len(), Ordering::Relaxed);
+    }
+    *note.lock().unwrap() = None;
+    outcome
+}
+
+/// Files named like the video with a picture or subtitle extension, moved
+/// out of yt-dlp's way. Returns (moved to, original) pairs for `put_back`.
+fn set_aside(dest: &Path) -> Vec<(PathBuf, PathBuf)> {
+    ["jpg", "jpeg", "png", "webp", "vtt", "srt"]
+        .iter()
+        .map(|ext| dest.with_extension(ext))
+        .filter(|p| p.exists())
+        .filter_map(|p| {
+            let mut aside = p.as_os_str().to_owned();
+            aside.push(".swiftdl-keep");
+            let aside = PathBuf::from(aside);
+            std::fs::rename(&p, &aside).ok().map(|_| (aside, p))
+        })
+        .collect()
+}
+
+fn put_back(kept: Vec<(PathBuf, PathBuf)>) {
+    for (aside, original) in kept {
+        let _ = std::fs::remove_file(&original);
+        let _ = std::fs::rename(&aside, &original);
     }
 }
 
@@ -1095,6 +1215,20 @@ mod tests {
     }
 
     #[test]
+    fn extras_become_ytdlp_options() {
+        use super::Extras;
+        assert!(Extras::default().args(false).is_empty(), "nothing on, nothing to run");
+        let e = Extras { subtitles: "en, hi".into(), sponsorblock: "remove".into(), embed_info: true };
+        let a = e.args(false).join(" ");
+        assert!(a.contains("--embed-thumbnail") && a.contains("--embed-chapters"), "{a}");
+        assert!(a.contains("--sub-langs en,en-orig,hi,hi-orig"), "{a}");
+        assert!(a.contains("--sponsorblock-remove sponsor,"), "{a}");
+        assert!(!e.args(true).join(" ").contains("--embed-subs"), "no subtitles in a sound file");
+        let mark = Extras { sponsorblock: "mark".into(), ..Default::default() };
+        assert_eq!(mark.args(false), ["--sponsorblock-mark", "all"]);
+    }
+
+    #[test]
     fn hdr_is_its_own_choice() {
         let info = serde_json::json!({ "formats": [
             { "format_id": "313", "height": 2160, "vcodec": "vp9", "acodec": "none", "dynamic_range": "SDR", "tbr": 9000.0, "filesize": 400, "fps": 24.0 },
@@ -1236,7 +1370,7 @@ mod live {
         let url = std::env::var("SWIFTDL_DL_URL").unwrap();
         let dest = std::path::PathBuf::from(std::env::var("SWIFTDL_DL_OUT").unwrap());
         let client = swiftdl_engine::build_client().unwrap();
-        let job = super::Job { url, format: "wv*+wa/w".into(), dest: dest.clone(), headers: vec![] };
+        let job = super::Job { url, format: "wv*+wa/w".into(), dest: dest.clone(), headers: vec![], extras: Default::default() };
         let r = tauri::async_runtime::block_on(super::run(&client, job, Default::default(), Default::default(), Default::default()));
         match r {
             Ok(o) => println!("RESULT {o:?}, {} bytes", std::fs::metadata(&dest).map(|m| m.len()).unwrap_or(0)),
@@ -1256,7 +1390,8 @@ mod live {
             super::prepare(&client, &url, vec![]).await;
             println!("lookup: {:.1}s", t.elapsed().as_secs_f64());
             let t = std::time::Instant::now();
-            let job = super::Job { url, format, dest: dest.clone(), headers: vec![] };
+            let extras = super::Extras { subtitles: std::env::var("SWIFTDL_YT_SUBS").unwrap_or_default(), sponsorblock: std::env::var("SWIFTDL_YT_SB").unwrap_or_default(), embed_info: true };
+            let job = super::Job { url, format, dest: dest.clone(), headers: vec![], extras };
             let r = super::run(&client, job, Default::default(), Default::default(), Default::default()).await.unwrap();
             println!("{r:?}: download + join {:.1}s, {} bytes", t.elapsed().as_secs_f64(), std::fs::metadata(&dest).map(|m| m.len()).unwrap_or(0));
         });

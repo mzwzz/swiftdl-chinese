@@ -61,16 +61,36 @@ export const catLabel = (name: string | null | undefined): string => CAT_LABELS[
 
 export const catInfo = (name: string | null | undefined): Cat => CATS[name ?? ""] || CATS["其他"];
 
-/** The category a file name falls in, by extension (matches the backend). */
-export function catOf(name: string | null | undefined): string {
-  const e = (/\.([a-z0-9]{1,5})$/i.exec(name || "") || [])[1]?.toLowerCase() || "";
-  if (/^(zip|rar|7z|tar|gz|tgz|xz|bz2|zst|iso|img)$/.test(e)) return "压缩文件";
-  if (/^(pdf|docx?|xlsx?|pptx?|odt|txt|rtf|epub|csv|md)$/.test(e)) return "文档";
-  if (/^(mp3|wav|flac|aac|ogg|m4a|opus|wma)$/.test(e)) return "音乐";
-  if (/^(mp4|mkv|avi|mov|webm|flv|wmv|m4v|mpe?g|3gp|ts)$/.test(e)) return "视频";
-  if (/^(exe|msi|dmg|pkg|deb|rpm|apk|appimage|msix|bat|jar)$/.test(e)) return "程序";
-  if (/^(jpe?g|png|gif|webp|svg|bmp|heic|avif)$/.test(e)) return "图片";
-  return "其他";
+/** 文件类型分类：扩展名集合，以及“按类型分类”保存到的子文件夹名（下载目录内名称，或完整路径）。 */
+export interface Category { name: string; folder: string; extensions: string[] }
+const BUILT_IN: [string, string][] = [
+  ["视频", "mp4 mkv avi mov webm flv wmv m4v mpg mpeg 3gp ts"],
+  ["音乐", "mp3 wav flac aac ogg m4a opus wma"],
+  ["程序", "exe msi dmg pkg deb rpm apk appimage msix bat jar"],
+  ["压缩文件", "zip rar 7z tar gz tgz xz bz2 zst iso img"],
+  ["文档", "pdf doc docx xls xlsx ppt pptx odt txt rtf epub csv md"],
+  ["图片", "jpg jpeg png gif webp svg bmp heic avif"],
+];
+/** SwiftDL 的默认分类（与后端保持一致）。 */
+export const defaultCategories = (): Category[] => BUILT_IN.map(([name, e]) => ({ name, folder: name, extensions: e.split(" ") }));
+const DEFAULTS = defaultCategories();
+
+/** 按扩展名判断文件名所属分类。 */
+export function catOf(name: string | null | undefined, cats: Category[] = DEFAULTS): string {
+  const e = (/\.([a-z0-9]{1,10})$/i.exec(name || "") || [])[1]?.toLowerCase() || "";
+  return (e && cats.find((c) => c.extensions.includes(e))?.name) || "其他";
+}
+
+/** 在 `dir` 后拼接子文件夹，并沿用文件夹原本使用的分隔符。Linux 上反斜杠会把文件夹变成字面名为 "Downloads\Video"（#26）。 */
+export const inFolder = (dir: string, sub: string) => `${dir}${dir.includes("\\") && !dir.includes("/") ? "\\" : "/"}${sub}`;
+/** 判断是否为完整路径：/home/...、C:\... 或 \\server\share。 */
+export const isAbsolute = (p: string) => /^([a-z]:[\\/]|[\\/])/i.test(p);
+
+/** 该分类文件默认保存到的位置（与后端保持一致）。 */
+export function catDir(s: { downloadDir: string; sortIntoCategories: boolean; categories?: Category[] }, cat: string): string {
+  const folder = (s.categories || DEFAULTS).find((c) => c.name === cat)?.folder.trim() || "";
+  if (!s.sortIntoCategories || !folder) return s.downloadDir;
+  return isAbsolute(folder) ? folder : inFolder(s.downloadDir, folder);
 }
 
 const UNITS = ["B", "KB", "MB", "GB", "TB"];

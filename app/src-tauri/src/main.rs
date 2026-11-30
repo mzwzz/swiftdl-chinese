@@ -15,6 +15,8 @@ mod debrid;
 mod extract;
 mod ftp;
 mod rpc;
+mod phone;
+mod mcp;
 mod grabber;
 mod metalink;
 mod stream;
@@ -102,6 +104,11 @@ fn main() {
         native_host::run();
         return;
     }
+    // Started by an AI assistant as its MCP server.
+    if mcp::is_mcp_launch(&args) {
+        mcp::run();
+        return;
+    }
 
     tauri::Builder::default()
         // Must be first: a second launch (e.g. from the extension) hands its
@@ -180,19 +187,7 @@ fn main() {
                 }
             }
             mgr.start_ticker();
-            let api = mgr.settings();
-            if api.api_enabled && !api.api_secret.is_empty() {
-                // The network only gets in with a long secret.
-                let lan = api.api_lan && api.api_secret.len() >= 12;
-                if api.api_lan && !lan {
-                    crate::log::line("local API: network access needs a secret of 12 or more characters; staying on this PC");
-                }
-                let addr = format!("{}:{}", if lan { "0.0.0.0" } else { "127.0.0.1" }, api.api_port);
-                match rpc::serve(&addr, Arc::new(mgr.clone()), api.api_secret, lan) {
-                    Ok(_) => crate::log::line(&format!("local API listening on {addr}")),
-                    Err(e) => crate::log::line(&format!("local API couldn't start on {addr}: {e}")),
-                }
-            }
+            rpc::start(&mgr);
             // Launched by the browser extension: show only the small
             // download window, like IDM. Otherwise open the main window.
             // Started only to look a video up: stay out of sight (tray).
@@ -210,6 +205,10 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             commands::get_state,
             commands::set_zoom,
+            commands::phone_link,
+            commands::connect_phone,
+            commands::restart_app,
+            commands::ai_setup,
             commands::probe_url,
             commands::probe_media,
             commands::probe_note,

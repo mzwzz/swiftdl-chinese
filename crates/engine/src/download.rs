@@ -473,6 +473,24 @@ pub fn rebase_saved(dest: &Path, new_url: &str) -> bool {
     s.save(&path).is_ok()
 }
 
+/// How surely `remote` (a new address) is the same file a paused download
+/// saved progress for: `None` if it isn't (or nothing was saved),
+/// `Some(true)` if the size and a server validator (ETag or Last-Modified)
+/// agree, `Some(false)` if only the size does, which alone is too weak.
+pub fn saved_match(dest: &Path, remote: &crate::RemoteFile) -> Option<bool> {
+    let s = SavedState::load(&append_ext(dest, "swiftdl"))?;
+    let size = remote.size?;
+    if s.size != size || !remote.resumable {
+        return None;
+    }
+    let differs = |a: &Option<String>, b: &Option<String>| matches!((a, b), (Some(a), Some(b)) if a != b);
+    if differs(&s.etag, &remote.etag) || differs(&s.last_modified, &remote.last_modified) {
+        return None;
+    }
+    let agrees = |a: &Option<String>, b: &Option<String>| matches!((a, b), (Some(a), Some(b)) if a == b);
+    Some(agrees(&s.etag, &remote.etag) || agrees(&s.last_modified, &remote.last_modified))
+}
+
 pub fn saved_remaining(dest: &Path) -> Option<Vec<(u64, u64)>> {
     SavedState::load(&append_ext(dest, "swiftdl")).map(|s| s.segments)
 }
@@ -501,6 +519,33 @@ mod rebase_tests {
         assert_eq!(moved.segments, vec![(40, 100)]);
         let _ = std::fs::remove_file(append_ext(&dest, "swiftdl"));
         assert!(!rebase_saved(&dest, "https://x/f"), "nothing saved, nothing to move");
+    }
+
+    #[test]
+    fn tells_whether_a_new_link_is_the_same_file() {
+        let dest = std::env::temp_dir().join("swiftdl-match-test.bin");
+        let saved = |etag: Option<&str>| {
+            SavedState { url: "https://x/f?t=old".into(), size: 100, etag: etag.map(Into::into), last_modified: None, segments: vec![(40, 100)] }
+                .save(&append_ext(&dest, "swiftdl"))
+                .unwrap()
+        };
+        let remote = |size, etag: Option<&str>| crate::RemoteFile {
+            url: "https://x/f?t=new".into(),
+            size: Some(size),
+            resumable: true,
+            filename: "f.bin".into(),
+            etag: etag.map(Into::into),
+            last_modified: None,
+        };
+        saved(Some("e1"));
+        assert_eq!(saved_match(&dest, &remote(100, Some("e1"))), Some(true));
+        assert_eq!(saved_match(&dest, &remote(100, Some("e2"))), None, "a new version of the file");
+        assert_eq!(saved_match(&dest, &remote(101, Some("e1"))), None, "a different size");
+        assert_eq!(saved_match(&dest, &remote(100, None)), Some(false), "only the size to go on");
+        saved(None);
+        assert_eq!(saved_match(&dest, &remote(100, Some("e1"))), Some(false));
+        let _ = std::fs::remove_file(append_ext(&dest, "swiftdl"));
+        assert_eq!(saved_match(&dest, &remote(100, Some("e1"))), None, "nothing saved");
     }
 }
 

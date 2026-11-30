@@ -1,5 +1,41 @@
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+
+/// A file type's category: which extensions belong to it and where "Sort by
+/// file type" saves it. The names are fixed (the sidebar and icons use them);
+/// the folder and extensions are the user's (#30).
+#[derive(Clone, Serialize, Deserialize, PartialEq, Debug)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Category {
+    pub name: String,
+    /// A folder name inside the download folder ("Videos"), or a full path
+    /// anywhere ("D:\Media\Video"). Empty saves into the download folder.
+    pub folder: String,
+    /// Lowercase, without the dot.
+    pub extensions: Vec<String>,
+}
+
+impl Default for Category {
+    fn default() -> Self {
+        Self { name: String::new(), folder: String::new(), extensions: vec![] }
+    }
+}
+
+const BUILT_IN: [(&str, &str); 6] = [
+    ("视频", "mp4 mkv avi mov webm flv wmv m4v mpg mpeg 3gp ts"),
+    ("音乐", "mp3 wav flac aac ogg m4a opus wma"),
+    ("程序", "exe msi dmg pkg deb rpm apk appimage msix bat jar"),
+    ("压缩文件", "zip rar 7z tar gz tgz xz bz2 zst iso img"),
+    ("文档", "pdf doc docx xls xlsx ppt pptx odt txt rtf epub csv md"),
+    ("图片", "jpg jpeg png gif webp svg bmp heic avif"),
+];
+
+pub fn default_categories() -> Vec<Category> {
+    BUILT_IN
+        .iter()
+        .map(|(name, exts)| Category { name: name.to_string(), folder: name.to_string(), extensions: exts.split(' ').map(String::from).collect() })
+        .collect()
+}
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -14,6 +50,8 @@ pub struct Settings {
     pub speed_limit_kib: u64,
     /// Save into Downloads\Video, Downloads\Music... by file type.
     pub sort_into_categories: bool,
+    /// The categories' folders and extensions, editable in Settings.
+    pub categories: Vec<Category>,
     /// Show the Add dialog for downloads caught from the browser.
     pub ask_before_download: bool,
     pub notify_on_complete: bool,
@@ -52,6 +90,12 @@ pub struct Settings {
     /// What a video link does: "ask" (the New download window), or start at once
     /// in "high" (best up to 1080p), "best" or "audio" (sound only).
     pub video_default: String,
+    /// Subtitle languages to embed in videos, like "en" or "en, hi". Empty = none.
+    pub video_subtitles: String,
+    /// SponsorBlock for YouTube: "off", "mark" (chapters) or "remove" (cut out).
+    pub video_sponsorblock: String,
+    /// Embed the thumbnail as cover art, the title, channel and chapters.
+    pub video_embed_info: bool,
     /// A local, aria2-compatible API for tools like AriaNg. Needs a restart.
     pub api_enabled: bool,
     pub api_port: u16,
@@ -77,6 +121,7 @@ impl Default for Settings {
             max_concurrent: 3,
             speed_limit_kib: 0,
             sort_into_categories: true,
+            categories: default_categories(),
             ask_before_download: true,
             notify_on_complete: true,
             offer_extension: true,
@@ -94,6 +139,9 @@ impl Default for Settings {
             extract_archives: false,
             ui_scale: 100,
             video_default: "ask".into(),
+            video_subtitles: String::new(),
+            video_sponsorblock: "off".into(),
+            video_embed_info: true,
             api_enabled: false,
             api_port: 6800,
             api_secret: String::new(),
@@ -101,5 +149,107 @@ impl Default for Settings {
             debrid_provider: "realdebrid".into(),
             debrid_token: String::new(),
         }
+    }
+}
+
+impl Settings {
+    /// What to add to finished videos.
+    pub fn video_extras(&self) -> crate::media::Extras {
+        crate::media::Extras { subtitles: self.video_subtitles.clone(), sponsorblock: self.video_sponsorblock.clone(), embed_info: self.video_embed_info }
+    }
+
+    /// 按扩展名判断文件名所属分类；都不匹配时返回“其他”。
+    pub fn category_of(&self, filename: &str) -> String {
+        let ext = Path::new(filename).extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+        self.categories
+            .iter()
+            .find(|c| !ext.is_empty() && c.extensions.iter().any(|e| *e == ext))
+            .map(|c| c.name.clone())
+            .unwrap_or_else(|| "其他".into())
+    }
+
+    /// Where a file of this category goes by default.
+    pub fn category_dir(&self, category: &str) -> PathBuf {
+        let folder = self.categories.iter().find(|c| c.name == category).map(|c| c.folder.trim()).unwrap_or("");
+        if !self.sort_into_categories || folder.is_empty() {
+            self.download_dir.clone()
+        } else if Path::new(folder).is_absolute() {
+            PathBuf::from(folder)
+        } else {
+            self.download_dir.join(folder)
+        }
+    }
+
+    /// Cleans up the categories as saved: every built-in one is there once,
+    /// in the usual order, extensions are lowercase without dots, and an
+    /// extension belongs to one category only (the first that lists it).
+    pub fn tidy_categories(&mut self) {
+        let mut seen = std::collections::HashSet::new();
+        let saved = std::mem::take(&mut self.categories);
+        self.categories = default_categories()
+            .into_iter()
+            .map(|d| {
+                let mut c = saved.iter().find(|c| c.name == d.name).cloned().unwrap_or(d);
+                c.folder = c.folder.trim().trim_end_matches(['/', '\\']).to_string();
+                if c.folder.is_empty() && !saved.iter().any(|s| s.name == c.name) {
+                    c.folder = c.name.clone();
+                }
+                c.extensions = c
+                    .extensions
+                    .iter()
+                    .flat_map(|e| e.split([',', ' ', ';']))
+                    .map(|e| e.trim().trim_start_matches("*.").trim_start_matches('.').to_lowercase())
+                    .filter(|e| !e.is_empty() && seen.insert(e.clone()))
+                    .collect();
+                c
+            })
+            .collect();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn with(cats: Vec<Category>) -> Settings {
+        let mut s = Settings { download_dir: PathBuf::from("/home/me/Downloads"), categories: cats, ..Default::default() };
+        s.tidy_categories();
+        s
+    }
+
+    #[test]
+    fn sorts_by_the_users_folders_and_extensions() {
+        let mut cats = default_categories();
+        cats[0].folder = "视频".into(); // 视频
+        cats[0].extensions.push(".MKA".into());
+        cats[1].folder = "/mnt/music/".into(); // 音乐
+        cats[4].folder = String::new(); // 文档：保存到下载目录本身
+        let s = with(cats);
+        assert_eq!(s.category_of("Film.MKV"), "视频");
+        assert_eq!(s.category_of("track.mka"), "视频");
+        assert_eq!(s.category_of("noext"), "其他");
+        assert_eq!(s.category_dir("视频"), PathBuf::from("/home/me/Downloads/视频"));
+        #[cfg(unix)]
+        assert_eq!(s.category_dir("音乐"), PathBuf::from("/mnt/music"));
+        assert_eq!(s.category_dir("文档"), PathBuf::from("/home/me/Downloads"));
+        assert_eq!(s.category_dir("其他"), PathBuf::from("/home/me/Downloads"));
+    }
+
+    #[test]
+    fn an_extension_belongs_to_one_category_and_missing_ones_come_back() {
+        let mut cats = default_categories();
+        cats.retain(|c| c.name != "图片");
+        cats[1].extensions.push("mp4".into()); // 音乐也认领 mp4
+        let s = with(cats);
+        assert_eq!(s.categories.len(), 6);
+        assert_eq!(s.category_of("a.mp4"), "视频");
+        assert!(!s.categories[1].extensions.contains(&"mp4".to_string()));
+        assert_eq!(s.category_dir("图片"), PathBuf::from("/home/me/Downloads/图片"));
+    }
+
+    #[test]
+    fn older_settings_get_the_default_categories() {
+        let s: Settings = serde_json::from_str(r#"{"sortIntoCategories":true}"#).unwrap();
+        assert_eq!(s.categories, default_categories());
     }
 }

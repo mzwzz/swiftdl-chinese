@@ -23,12 +23,20 @@ pub trait Backend: Send + Sync {
     fn remove(&self, id: u64);
     /// A download handed over by the browser extension, which then gets the
     /// same "New download" window as one that came through native messaging.
+    /// A link to start at once, without a window (AI assistants, scripts).
+    fn add_unattended(&self, _url: &str, _quality: Option<&str>) -> Result<(), String> {
+        Err("not supported".into())
+    }
     fn hand_over(&self, _download: Value) -> Result<(), String> {
         Err("not supported".into())
     }
 }
 
 impl Backend for Arc<DownloadManager> {
+    fn add_unattended(&self, url: &str, quality: Option<&str>) -> Result<(), String> {
+        DownloadManager::add_unattended(self, url, quality)
+    }
+
     fn hand_over(&self, download: Value) -> Result<(), String> {
         let inc: crate::manager::Incoming = serde_json::from_value(download).map_err(|e| format!("bad download: {e}"))?;
         if !(inc.url.starts_with("http://") || inc.url.starts_with("https://")) {
@@ -47,7 +55,7 @@ impl Backend for Arc<DownloadManager> {
             let last = url.split(['?', '#']).next().unwrap_or("").rsplit('/').find(|p| !p.is_empty()).unwrap_or("download");
             percent_encoding::percent_decode_str(last).decode_utf8_lossy().into_owned()
         });
-        let dir = dir.map(PathBuf::from).unwrap_or_else(|| self.default_dir(crate::manager::category_for(&name)));
+        let dir = dir.map(PathBuf::from).unwrap_or_else(|| self.default_dir(&self.category(&name)));
         Ok(DownloadManager::add(
             self,
             AddRequest {
@@ -79,11 +87,11 @@ impl Backend for Arc<DownloadManager> {
     }
 }
 
-const METHODS: [&str; 21] = [
+const METHODS: [&str; 22] = [
     "aria2.addUri", "aria2.remove", "aria2.forceRemove", "aria2.pause", "aria2.pauseAll", "aria2.forcePause", "aria2.forcePauseAll",
     "aria2.unpause", "aria2.unpauseAll", "aria2.tellStatus", "aria2.tellActive", "aria2.tellWaiting", "aria2.tellStopped",
     "aria2.getGlobalStat", "aria2.getVersion", "aria2.getGlobalOption", "aria2.getOption", "aria2.changeGlobalOption",
-    "aria2.removeDownloadResult", "swiftdl.download", "system.multicall",
+    "aria2.removeDownloadResult", "swiftdl.download", "swiftdl.add", "system.multicall",
 ];
 
 fn gid(id: u64) -> String {
@@ -213,6 +221,13 @@ fn call(method: &str, params: &[Value], be: &dyn Backend, secret: &str) -> Resul
             json!("OK")
         }
         // The browser extension's way in when native messaging isn't available.
+        // [url, {quality}]: start a link straight away, videos included.
+        "swiftdl.add" => {
+            let url = params.first().and_then(Value::as_str).ok_or((1, "No address given".to_string()))?;
+            let quality = params.get(1).and_then(|o| o.get("quality")).and_then(Value::as_str);
+            be.add_unattended(url, quality).map_err(|e| (1, e))?;
+            json!("OK")
+        }
         "swiftdl.download" => {
             be.hand_over(params.first().cloned().unwrap_or(Value::Null)).map_err(|e| (1, e))?;
             json!("OK")
@@ -310,12 +325,48 @@ fn answer(req: tiny_http::Request, backend: &dyn Backend, secret: &str, lan: boo
     let _ = req.respond(cors(tiny_http::Response::from_data(data).with_header(header("Content-Type", "application/json"))));
 }
 
+/// The API this app is serving, if any. The server can't be stopped, so a
+/// change of port, secret or network access needs a restart.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Running {
+    pub port: u16,
+    pub lan: bool,
+    pub secret: String,
+}
+static RUNNING: std::sync::Mutex<Option<Running>> = std::sync::Mutex::new(None);
+
+pub fn running() -> Option<Running> {
+    RUNNING.lock().unwrap().clone()
+}
+
+/// Starts the API as Settings says, unless it already runs. Logged either way.
+pub fn start(mgr: &Arc<crate::manager::DownloadManager>) {
+    if running().is_some() {
+        return;
+    }
+    let api = mgr.settings();
+    if !api.api_enabled || api.api_secret.is_empty() {
+        return;
+    }
+    // The network only gets in with a long secret.
+    let lan = api.api_lan && api.api_secret.len() >= 12;
+    if api.api_lan && !lan {
+        crate::log::line("local API: network access needs a secret of 12 or more characters; staying on this PC");
+    }
+    let addr = format!("{}:{}", if lan { "0.0.0.0" } else { "127.0.0.1" }, api.api_port);
+    match serve(&addr, Arc::new(mgr.clone()), api.api_secret, lan) {
+        Ok(_) => crate::log::line(&format!("local API listening on {addr}")),
+        Err(e) => crate::log::line(&format!("local API couldn't start on {addr}: {e}")),
+    }
+}
+
 /// Starts the API on `addr` (like "127.0.0.1:6800") and returns the port it
 /// got. `lan` says `addr` is open to the network. It runs on its own thread
 /// for as long as the app does.
 pub fn serve(addr: &str, backend: Arc<dyn Backend>, secret: String, lan: bool) -> Result<u16, String> {
     let server = tiny_http::Server::http(addr).map_err(|e| e.to_string())?;
     let port = server.server_addr().to_ip().map(|a| a.port()).unwrap_or(0);
+    *RUNNING.lock().unwrap() = Some(Running { port, lan, secret: secret.clone() });
     std::thread::spawn(move || {
         for req in server.incoming_requests() {
             answer(req, &*backend, &secret, lan);

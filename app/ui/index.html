@@ -145,11 +145,21 @@
           <div class="set-group">
             <div class="set-row"><div class="sr-text"><b>下载文件夹</b><span id="set-dir"></span></div><button type="button" class="btn sm" id="set-browse">更改…</button></div>
             <label class="set-row"><div class="sr-text"><b>按类型分类</b><span>把视频、音乐、程序和压缩包分别存进各自的文件夹</span></div><span class="switch"><input type="checkbox" id="set-sort"><i></i></span></label>
+            <div class="set-row"><div class="sr-text"><b>分类设置</b><span id="set-cats-sum">各分类的文件夹与文件类型</span></div><button type="button" class="btn sm" id="set-cats-edit">编辑…</button></div>
+            <div class="set-row col cats-edit" id="set-cats-panel" hidden>
+              <div class="cats-head"><span>分类</span><span>文件夹</span><span>文件类型</span></div>
+              <div id="set-cats"></div>
+              <div class="cats-foot"><span class="muted">文件夹名保存在下载目录内；填写完整路径则可指向任意位置。留空则保存到下载目录本身。</span><button type="button" class="link-btn" id="set-cats-reset">恢复默认</button></div>
+            </div>
           </div>
           <div class="set-group">
             <label class="set-row"><div class="sr-text"><b>浏览器下载前先确认</b><span>浏览器的下载开始前，先弹出「新建下载」窗口</span></div><span class="switch"><input type="checkbox" id="set-ask"><i></i></span></label>
             <div class="set-row col"><div class="sr-text"><b>视频链接</b><span>下载视频时的处理方式。跳过窗口即可直接开始。</span></div>
               <div class="seg" id="set-videodef"><button type="button" data-v="ask">每次询问</button><button type="button" data-v="high">最高 1080p</button><button type="button" data-v="best">最佳画质</button><button type="button" data-v="audio">仅音频</button></div></div>
+            <div class="set-row"><div class="sr-text"><b>字幕语言</b><span>要嵌入的字幕语言，例如 en 或 en, hi</span></div><input id="set-subs" class="txt" placeholder="无" spellcheck="false" autocomplete="off"></div>
+            <div class="set-row col"><div class="sr-text"><b>赞助片段</b><span>YouTube 视频中的赞助口播，由 SponsorBlock 识别</span></div>
+              <div class="seg" id="set-sponsor"><button type="button" data-v="off">保留</button><button type="button" data-v="mark">标记为章节</button><button type="button" data-v="remove">切除</button></div></div>
+            <label class="set-row"><div class="sr-text"><b>标题与封面</b><span>把标题、频道、章节和缩略图写入视频和音频文件</span></div><span class="switch"><input type="checkbox" id="set-vinfo"><i></i></span></label>
             <label class="set-row"><div class="sr-text"><b>通知</b><span>下载完成时通知我</span></div><span class="switch"><input type="checkbox" id="set-notify"><i></i></span></label>
             <label class="set-row"><div class="sr-text"><b>开机自动启动</b><span>登录时静默驻留托盘，让浏览器扩展随时能把下载交给 SwiftDL</span></div><span class="switch"><input type="checkbox" id="set-startup"><i></i></span></label>
             <label class="set-row"><div class="sr-text"><b>监听剪贴板</b><span>复制下载链接后切回 SwiftDL 时，询问是否下载</span></div><span class="switch"><input type="checkbox" id="set-clip"><i></i></span></label>
@@ -182,6 +192,14 @@
               <div class="seg" id="set-debrid-provider"><button type="button" data-v="realdebrid">Real-Debrid</button><button type="button" data-v="alldebrid">AllDebrid</button><button type="button" data-v="premiumize">Premiumize</button></div></div>
             <div class="set-row"><div class="sr-text"><b>加速服务 API 令牌</b><span>在服务账号页获取：real-debrid.com/apitoken、alldebrid.com/apikeys 或 premiumize.me/account。</span></div><input id="set-debrid" class="txt" type="password" placeholder="未使用" spellcheck="false" autocomplete="off"></div>
             <div class="set-row"><div class="sr-text"><b>网络地址</b><span>只从这个地址发起下载（例如你的 VPN 地址）。该地址失效时下载会停止，而不会改走其他线路。重启 SwiftDL 生效。</span></div><input id="set-bind" class="txt" placeholder="任意" spellcheck="false" autocomplete="off"></div>
+          </div>
+          <h2>AI 助手</h2>
+          <div class="set-group">
+            <div class="set-row"><div class="sr-text"><b>连接 AI 助手</b><span>通过 MCP，让 Claude 等助手添加下载并查看进度</span></div><button type="button" class="btn sm" id="set-ai">设置…</button></div>
+          </div>
+          <h2>手机连接</h2>
+          <div class="set-group">
+            <div class="set-row"><div class="sr-text"><b>连接手机</b><span>同一 Wi-Fi 下，把链接发到这台电脑，并在手机上查看下载进度</span></div><button type="button" class="btn sm" id="set-phone">显示验证码…</button></div>
           </div>
           <h2>本地 API</h2>
           <div class="set-group">
@@ -257,6 +275,22 @@
         <button value="cancel" class="btn">取消</button>
         <button value="ok" class="btn danger" id="del-ok">移除</button>
       </div>
+    </form>
+  </dialog>
+
+  <dialog id="dlg-ai" class="modal confirm phone ai">
+    <form method="dialog">
+      <h3>连接 AI 助手</h3>
+      <div id="ai-body"></div>
+      <div class="confirm-foot"><button value="cancel" class="btn">完成</button></div>
+    </form>
+  </dialog>
+
+  <dialog id="dlg-phone" class="modal confirm phone">
+    <form method="dialog">
+      <h3>连接手机</h3>
+      <div id="phone-body"></div>
+      <div class="confirm-foot"><button value="cancel" class="btn">完成</button></div>
     </form>
   </dialog>
 

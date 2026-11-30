@@ -153,7 +153,7 @@ mod api_tests {
 
 /// Starts the app with `args`. If it is already open, the single-instance
 /// plugin forwards the args to that window and this new process exits.
-fn launch_app(args: &[&str]) -> io::Result<()> {
+pub fn launch_app(args: &[&str]) -> io::Result<()> {
     let mut cmd = Command::new(std::env::current_exe()?);
     cmd.args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
     #[cfg(windows)]

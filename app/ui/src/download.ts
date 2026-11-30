@@ -7,7 +7,7 @@ import "./styles.css";
 import "./download.css";
 import { invoke, listen, currentWindow, LogicalSize, $ } from "./api";
 import type { Item, Incoming, Header, MediaInfo, TorrentInfo, AddRequest, ProbeInfo, Settings, Quality } from "./api";
-import { icon, CATS, catOf, catLabel, bytes, speed, dur, when, esc, host, catInfo, segBar } from "./util";
+import { icon, CATS, catOf, catLabel, catDir, bytes, speed, dur, when, esc, host, catInfo, segBar } from "./util";
 
 const win = currentWindow();
 
@@ -61,9 +61,6 @@ const params = new URLSearchParams(location.search);
 
 // Adds the download, or shows why it couldn't be added above the buttons
 // (a failed click must never just do nothing). Returns its id, or null.
-/** `dir` plus a subfolder, with the separator the folder already uses. A
- *  backslash on Linux made a folder literally named "Downloads\Video" (#26). */
-const inFolder = (dir: string, sub: string) => `${dir}${dir.includes("\\") && !dir.includes("/") ? "\\" : "/"}${sub}`;
 
 async function addDownload(req: AddRequest): Promise<number | null> {
   view.querySelector<HTMLElement>(".add-err")?.remove();
@@ -89,7 +86,7 @@ async function confirmView(token: number) {
   if (await invoke("is_media_url", { url: inc.url })) return mediaView(token, inc, settings, headers);
   if (await invoke("is_torrent_url", { url: inc.url, filename: inc.filename || null })) return torrentView(token, inc, settings, headers);
 
-  const dirFor = (cat: string) => (settings.sortIntoCategories && cat !== "其他" ? inFolder(settings.downloadDir, cat) : settings.downloadDir);
+  const dirFor = (cat: string) => catDir(settings, cat);
   view.innerHTML = `
     <div class="d-head"><span id="c-tile">${glyph("其他")}</span><div class="d-name"><input id="c-name" spellcheck="false" placeholder="正在获取文件信息…"><div class="d-sub"><span class="st">${esc(host(inc.url))}</span></div></div></div>
     <div class="kv">
@@ -154,7 +151,7 @@ async function confirmView(token: number) {
 const safeName = (s: string) => s.replace(/[<>:"/\\|?*\u0000-\u001f]+/g, " ").replace(/\s+/g, " ").trim().replace(/[. ]+$/, "").slice(0, 150) || "video";
 async function mediaView(token: number, inc: Incoming, settings: Settings, headers: Header[]) {
   let dir = settings.downloadDir, dirTouched = false, info: MediaInfo | null = null;
-  const dirFor = (cat: string) => (settings.sortIntoCategories && cat !== "其他" ? inFolder(settings.downloadDir, cat) : settings.downloadDir);
+  const dirFor = (cat: string) => catDir(settings, cat);
   view.innerHTML = `
     <div class="d-head"><span id="c-tile">${glyph("视频")}</span><div class="d-name"><input id="c-name" spellcheck="false" placeholder="正在获取视频信息…"><div class="d-sub"><span class="st">${esc(host(inc.url))}</span></div></div></div>
     <div class="kv">

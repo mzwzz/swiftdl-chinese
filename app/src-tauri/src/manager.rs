@@ -193,6 +193,7 @@ impl DownloadManager {
     pub fn new(app: AppHandle, data_dir: PathBuf, default_download_dir: PathBuf) -> Result<Arc<Self>> {
         std::fs::create_dir_all(&data_dir)?;
         let mut settings: Settings = load_json(&data_dir.join("settings.json")).unwrap_or_default();
+        settings.tidy_categories();
         if settings.download_dir.as_os_str().is_empty() {
             settings.download_dir = default_download_dir;
         }
@@ -249,12 +250,12 @@ impl DownloadManager {
 
     /// Where a file of this category goes by default.
     pub fn default_dir(&self, category: &str) -> PathBuf {
-        let s = self.settings();
-        if s.sort_into_categories && category != "其他" {
-            s.download_dir.join(category)
-        } else {
-            s.download_dir
-        }
+        self.settings().category_dir(category)
+    }
+
+    /// The category of a file name, by the extensions set in Settings.
+    pub fn category(&self, filename: &str) -> String {
+        self.settings().category_of(filename)
     }
 
     pub fn add(self: &Arc<Self>, mut req: AddRequest) -> u64 {
@@ -269,7 +270,7 @@ impl DownloadManager {
                 id,
                 url: req.url,
                 filename: path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or(filename.clone()),
-                category: category_for(&filename).to_string(),
+                category: self.category(&filename),
                 path,
                 size: req.size,
                 downloaded: 0,
@@ -368,7 +369,8 @@ impl DownloadManager {
         }
     }
 
-    pub fn set_settings(self: &Arc<Self>, settings: Settings) {
+    pub fn set_settings(self: &Arc<Self>, mut settings: Settings) {
+        settings.tidy_categories();
         crate::media::set_proxy(&settings.proxy);
         crate::media::set_bind(&settings.bind_address);
         self.apply_limit(settings.speed_limit_kib);
@@ -402,7 +404,7 @@ impl DownloadManager {
     pub async fn add_metalink(self: &Arc<Self>, url: &str) -> Result<(String, usize), String> {
         let text = self.client.get(url).send().await.map_err(|e| e.to_string())?.error_for_status().map_err(|e| e.to_string())?.text().await.map_err(|e| e.to_string())?;
         let m = crate::metalink::parse(&text).map_err(|e| format!("{e:#}"))?;
-        let dir = self.default_dir(category_for(&m.name));
+        let dir = self.default_dir(&self.category(&m.name));
         let n = m.urls.len();
         self.add(AddRequest {
             url: m.urls[0].clone(),
@@ -462,12 +464,53 @@ impl DownloadManager {
 
     pub fn incoming(self: &Arc<Self>, inc: Incoming) {
         self.prepare(&inc);
+        // A new address for a paused or failed download (its link expired and
+        // was clicked again on the page): that download continues instead.
+        if !crate::media::is_media_url(&inc.url) && !crate::torrent::is_torrent(&inc.url, inc.filename.as_deref()) && self.has_stopped_files() {
+            let this = self.clone();
+            tauri::async_runtime::spawn(async move {
+                if !this.continue_with(&inc).await {
+                    this.incoming_as_new(inc);
+                }
+            });
+            return;
+        }
+        self.incoming_as_new(inc);
+    }
+
+    fn incoming_as_new(self: &Arc<Self>, inc: Incoming) {
         // Video sites always ask: there's a quality to choose.
         if self.settings().ask_before_download || crate::media::is_media_url(&inc.url) || crate::torrent::is_torrent(&inc.url, inc.filename.as_deref()) {
             self.new_download_window(inc);
             return;
         }
         self.add_quiet(inc);
+    }
+
+    /// A link from an AI assistant (MCP) or a script: started straight away,
+    /// with no window. Videos download at `quality` ("high" = up to 1080p,
+    /// "best" or "audio"); files get their real name from the server first,
+    /// and a fresh link for a stopped download continues it.
+    pub fn add_unattended(self: &Arc<Self>, url: &str, quality: Option<&str>) -> Result<(), String> {
+        let url = url.trim();
+        if !(url.starts_with("http://") || url.starts_with("https://") || url.starts_with("ftp://") || url.starts_with("magnet:")) {
+            return Err("Only http, https, ftp and magnet links".into());
+        }
+        let inc = Incoming { url: url.to_string(), filename: None, referrer: None, cookies: None, user_agent: None, qualities: None, pick: None };
+        let quality = match quality.unwrap_or("high") {
+            q @ ("high" | "best" | "audio") => q.to_string(),
+            other => return Err(format!("Unknown quality \"{other}\": use high, best or audio")),
+        };
+        if crate::torrent::is_torrent(url, None) {
+            // A torrent's files are chosen in its window.
+            self.new_download_window(inc);
+        } else if crate::media::is_media_url(url) {
+            self.prepare(&inc);
+            self.add_video_quietly(inc, quality);
+        } else {
+            self.add_quiet(inc);
+        }
+        Ok(())
     }
 
     /// Links pasted in bulk (a list, or a pattern like `file[01-50].zip`):
@@ -489,10 +532,13 @@ impl DownloadManager {
     fn add_quiet(self: &Arc<Self>, inc: Incoming) {
         let this = self.clone();
         tauri::async_runtime::spawn(async move {
+            if this.has_stopped_files() && this.continue_with(&inc).await {
+                return;
+            }
             let headers = inc.headers();
             let probed = swiftdl_engine::probe(&this.client, &inc.url, &to_header_map(&headers)).await.ok().map(|r| r.filename);
             let filename = inc.suggested_name().or(probed).unwrap_or_else(|| "download.bin".into());
-            let dir = this.default_dir(category_for(&filename));
+            let dir = this.default_dir(&this.category(&filename));
             this.add(AddRequest { url: inc.url, filename, dir, headers, start: true, window: None, format: None, size: None, torrent_files: None, checksum: None, mirrors: vec![] });
         });
     }
@@ -698,7 +744,7 @@ impl DownloadManager {
                         let headers = req.headers.iter()
                             .filter_map(|(k, v)| Some((k.as_str().to_string(), v.to_str().ok()?.to_string())))
                             .collect();
-                        let job = crate::media::Job { url: req.url.clone(), format, dest: req.dest.clone(), headers };
+                        let job = crate::media::Job { url: req.url.clone(), format, dest: req.dest.clone(), headers, extras: this.settings().video_extras() };
                         crate::media::run(&this.client, job, progress, note, cancel).await
                     }
                     Kind::Torrent(files) => {
@@ -780,7 +826,8 @@ impl DownloadManager {
                         Ok(Outcome::Paused) => item.status = Status::Paused,
                         Err(e) => {
                             item.status = Status::Error;
-                            item.error = Some(format!("{e:#}"));
+                            let plain = item.format.is_none() && item.torrent_files.is_none();
+                            item.error = Some(explain_error(&format!("{e:#}"), plain && item.downloaded > 0));
                             crate::log::line(&format!("download {} failed ({}): {e:#}", item.filename, item.url));
                         }
                     }
@@ -846,6 +893,59 @@ impl DownloadManager {
             Ok(Ok(got)) => Err(anyhow::anyhow!("The file's SHA-256 doesn't match. Expected {}, got {got}. It may be corrupted or not the file you meant.", want.trim())),
             _ => Err(anyhow::anyhow!("The file finished, but couldn't be read to check it.")),
         }
+    }
+
+    /// Paused or failed plain-file downloads that could take a new address.
+    fn stopped_files(&self) -> Vec<(u64, PathBuf, String)> {
+        let g = self.inner.lock().unwrap();
+        g.items
+            .iter()
+            .filter(|i| matches!(i.status, Status::Paused | Status::Error) && i.format.is_none() && i.torrent_files.is_none() && i.size.is_some())
+            .map(|i| (i.id, i.path.clone(), i.filename.clone()))
+            .collect()
+    }
+
+    fn has_stopped_files(&self) -> bool {
+        !self.stopped_files().is_empty()
+    }
+
+    /// Automatic link refresh: if `inc` is a new address for a paused or
+    /// failed download (a link that expired, clicked again on the page), that
+    /// download takes the new address and the browser's fresh cookies, and
+    /// continues where it stopped. It must be the same file: the same size and
+    /// server validators (ETag, Last-Modified), or with no validators to go
+    /// on, also the same name. Anything else is a new download (false).
+    async fn continue_with(self: &Arc<Self>, inc: &Incoming) -> bool {
+        let stopped = self.stopped_files();
+        if stopped.is_empty() {
+            return false;
+        }
+        let headers = inc.headers();
+        let header_map = to_header_map(&headers);
+        let probe = swiftdl_engine::probe(&self.client, &inc.url, &header_map);
+        let Ok(Ok(remote)) = tokio::time::timeout(Duration::from_secs(10), probe).await else { return false };
+        let names: Vec<String> = [Some(remote.filename.clone()), inc.suggested_name()].into_iter().flatten().map(|n| plain_name(&n)).collect();
+        let Some((id, name)) = stopped.into_iter().find_map(|(id, path, filename)| match swiftdl_engine::saved_match(&path, &remote) {
+            Some(true) => Some((id, filename)),
+            Some(false) if names.contains(&plain_name(&filename)) => Some((id, filename)),
+            _ => None,
+        }) else {
+            return false;
+        };
+        if !headers.is_empty() {
+            let mut g = self.inner.lock().unwrap();
+            if let Some(item) = g.items.iter_mut().find(|i| i.id == id) {
+                item.headers = headers;
+            }
+        }
+        if let Err(e) = self.set_url(id, &inc.url) {
+            crate::log::line(&format!("could not continue {name} with its new link: {e}"));
+            return false;
+        }
+        crate::log::line(&format!("continued {name} with a new link"));
+        use tauri_plugin_notification::NotificationExt;
+        let _ = self.app.notification().builder().title("Continuing with the new link").body(format!("{name} picks up where it stopped.")).show();
+        true
     }
 
     /// Replaces a stopped download's address (an expired link, refreshed) and
@@ -984,31 +1084,52 @@ impl DownloadManager {
         }
     }
 
-    /// Overall progress of the running downloads on the main window's taskbar
-    /// button (#28): a bar while sizes are known, a pulse while they aren't.
+    /// Progress on taskbar buttons (#28): the main window shows all running
+    /// downloads together, and each download's own window shows that download,
+    /// so it's there when the main window is closed to the tray. A bar while
+    /// sizes are known, a pulse while they aren't.
     fn taskbar_progress(&self, items: &[Item]) {
         use tauri::Manager;
         use tauri::window::{ProgressBarState, ProgressBarStatus};
-        static LAST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(u64::MAX);
+        static LAST: Mutex<Option<HashMap<String, u64>>> = Mutex::new(None);
         const NONE: u64 = u64::MAX;
         const PULSE: u64 = u64::MAX - 1;
-        let running: Vec<&Item> = items.iter().filter(|i| i.status == Status::Downloading).collect();
-        let (done, total) = running.iter().filter_map(|i| i.size.filter(|s| *s > 0).map(|s| (i.downloaded.min(s), s))).fold((0u64, 0u64), |a, b| (a.0 + b.0, a.1 + b.1));
-        let state = match (running.is_empty(), total) {
-            (true, _) => NONE,
-            (false, 0) => PULSE,
-            (false, t) => done * 100 / t,
-        };
-        if LAST.swap(state, Ordering::Relaxed) == state {
-            return;
+        fn state(running: &[&Item]) -> u64 {
+            let (done, total) = running.iter().filter_map(|i| i.size.filter(|s| *s > 0).map(|s| (i.downloaded.min(s), s))).fold((0u64, 0u64), |a, b| (a.0 + b.0, a.1 + b.1));
+            match (running.is_empty(), total) {
+                (true, _) => NONE,
+                (false, 0) => PULSE,
+                (false, t) => done * 100 / t,
+            }
         }
-        let Some(w) = self.app.get_webview_window("main") else { return };
-        let bar = match state {
-            NONE => ProgressBarState { status: Some(ProgressBarStatus::None), progress: None },
-            PULSE => ProgressBarState { status: Some(ProgressBarStatus::Indeterminate), progress: None },
-            p => ProgressBarState { status: Some(ProgressBarStatus::Normal), progress: Some(p) },
-        };
-        let _ = w.set_progress_bar(bar);
+        let running: Vec<&Item> = items.iter().filter(|i| i.status == Status::Downloading).collect();
+        let mut wanted = vec![("main".to_string(), state(&running))];
+        {
+            let g = self.inner.lock().unwrap();
+            for (id, label) in &g.windows {
+                let one: Vec<&Item> = running.iter().copied().filter(|i| i.id == *id).collect();
+                wanted.push((label.clone(), state(&one)));
+            }
+        }
+        let mut last = LAST.lock().unwrap();
+        let last = last.get_or_insert_with(HashMap::new);
+        last.retain(|label, _| wanted.iter().any(|(l, _)| l == label));
+        for (label, s) in wanted {
+            if last.insert(label.clone(), s) == Some(s) {
+                continue;
+            }
+            let Some(w) = self.app.get_webview_window(&label) else {
+                // Not open (yet): try again on the next tick.
+                last.remove(&label);
+                continue;
+            };
+            let bar = match s {
+                NONE => ProgressBarState { status: Some(ProgressBarStatus::None), progress: None },
+                PULSE => ProgressBarState { status: Some(ProgressBarStatus::Indeterminate), progress: None },
+                p => ProgressBarState { status: Some(ProgressBarStatus::Normal), progress: Some(p) },
+            };
+            let _ = w.set_progress_bar(bar);
+        }
     }
 
     fn changed(&self) {
@@ -1060,19 +1181,31 @@ pub fn to_header_map(headers: &[(String, String)]) -> HeaderMap {
     map
 }
 
-pub fn category_for(filename: &str) -> &'static str {
-    let ext = Path::new(filename).extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
-    match ext.as_str() {
-        "zip" | "rar" | "7z" | "tar" | "gz" | "tgz" | "xz" | "bz2" | "zst" | "iso" | "img" => "压缩文件",
-        "pdf" | "doc" | "docx" | "xls" | "xlsx" | "ppt" | "pptx" | "odt" | "txt" | "rtf" | "epub" | "csv" | "md" => {
-            "文档"
-        }
-        "mp3" | "wav" | "flac" | "aac" | "ogg" | "m4a" | "opus" | "wma" => "音乐",
-        "mp4" | "mkv" | "avi" | "mov" | "webm" | "flv" | "wmv" | "m4v" | "mpg" | "mpeg" | "3gp" | "ts" => "视频",
-        "exe" | "msi" | "dmg" | "pkg" | "deb" | "rpm" | "apk" | "appimage" | "msix" | "bat" | "jar" => "程序",
-        "jpg" | "jpeg" | "png" | "gif" | "webp" | "svg" | "bmp" | "heic" | "avif" => "图片",
-        _ => "其他",
+/// A failure in plain words. A started file whose server now refuses it
+/// (401, 403, 410) almost always has a link that expired, and the fix is
+/// clicking it on the site again, which continues it (`continue_with`).
+fn explain_error(msg: &str, resumable_progress: bool) -> String {
+    let refused = ["401", "403", "410"].iter().any(|code| msg.contains(&format!("returned {code}")) || msg.contains(&format!("got {code}")));
+    if refused && resumable_progress {
+        format!("链接已过期。在网站上重新点击该下载，SwiftDL 会从当前进度继续。（{msg}）")
+    } else {
+        msg.to_string()
     }
+}
+
+/// A file name to compare by: lowercase, without the " (2)" that a name
+/// already taken in the folder gets.
+fn plain_name(name: &str) -> String {
+    let name = name.trim().to_lowercase();
+    let (stem, ext) = match name.rfind('.') {
+        Some(dot) if dot > 0 => name.split_at(dot),
+        _ => (name.as_str(), ""),
+    };
+    let stem = match stem.strip_suffix(')').and_then(|s| s.rsplit_once(" (")) {
+        Some((base, n)) if !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()) => base,
+        _ => stem,
+    };
+    format!("{stem}{ext}")
 }
 
 fn remove_temp_files(path: &Path) {
@@ -1243,5 +1376,26 @@ mod baidu_ua_tests {
         let mut h2 = vec![];
         ensure_baidu_ua("https://evil-pcs.baidu.com.example.com/file", &mut h2);
         assert!(h2.is_empty(), "a lookalike domain must not match");
+    }
+}
+
+#[cfg(test)]
+mod link_refresh_tests {
+    #[test]
+    fn compares_names_without_the_taken_name_number() {
+        let p = super::plain_name;
+        assert_eq!(p("Win11_25H2.iso"), p("win11_25h2 (1).iso"));
+        assert_eq!(p("report (2).pdf"), "report.pdf");
+        assert_eq!(p("Album (2024).zip"), "album.zip");
+        assert_ne!(p("a.zip"), p("b.zip"));
+        assert_eq!(p("noext (3)"), "noext");
+    }
+
+    #[test]
+    fn explains_an_expired_link() {
+        let e = super::explain_error("server returned 403 Forbidden", true);
+        assert!(e.starts_with("链接已过期"), "{e}");
+        assert_eq!(super::explain_error("server returned 403 Forbidden", false), "server returned 403 Forbidden", "nothing saved yet: nothing to continue");
+        assert_eq!(super::explain_error("server returned 404 Not Found", true), "server returned 404 Not Found");
     }
 }
