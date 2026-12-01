@@ -33,6 +33,11 @@ fn main() {
     );
     fs::write(out.join("manifest.json"), serde_json::to_vec_pretty(&manifest).unwrap()).unwrap();
 
+    // SMAppService (macOS 13+) lives in ServiceManagement; the login item code
+    // calls it directly so the entry shows the app's own name and icon.
+    #[cfg(target_os = "macos")]
+    println!("cargo:rustc-link-lib=framework=ServiceManagement");
+
     tauri_build::build()
 }
 

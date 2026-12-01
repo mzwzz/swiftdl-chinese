@@ -6,6 +6,8 @@ mod commands;
 mod manager;
 mod menu;
 mod log;
+#[cfg(target_os = "macos")]
+mod loginitem;
 mod media;
 mod native_host;
 mod settings;

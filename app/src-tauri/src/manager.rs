@@ -357,8 +357,25 @@ impl DownloadManager {
 
     /// Makes the computer's start-up list match the setting.
     pub fn apply_autostart(&self) {
-        use tauri_plugin_autostart::ManagerExt;
         let want = self.settings().run_at_startup;
+
+        // macOS 13+ 用 SMAppService：系统设置里显示的是 App 自己的名字和图标。
+        // 老的 LaunchAgent 方式在那里只是个没有图标的命令行条目，所以先用这个，
+        // 只有在系统不支持时才退回插件。
+        #[cfg(target_os = "macos")]
+        {
+            match crate::loginitem::set(want) {
+                Ok(()) => {
+                    crate::loginitem::remove_legacy_launch_agent();
+                    return;
+                }
+                Err(e) => {
+                    crate::log::line(&format!("start with the computer: {e}, falling back to a LaunchAgent"));
+                }
+            }
+        }
+
+        use tauri_plugin_autostart::ManagerExt;
         let launcher = self.app.autolaunch();
         match launcher.is_enabled() {
             Ok(now) if now != want => {
