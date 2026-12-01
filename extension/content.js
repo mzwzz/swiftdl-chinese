@@ -180,11 +180,51 @@
     return streams.filter((m) => streams[0].at - m.at < 60000).at(-1);
   }
 
+  // X (Twitter) keeps a whole timeline in one page: every post it scrolls past
+  // loads its own video stream, all of them into the same tab-wide list. Picking
+  // the newest stream there means downloading whichever post happened to play
+  // last, not the one under the pointer. So work out which post the video
+  // belongs to and let SwiftDL look that post up instead.
+  const onTwitter = () => /(^|\.)(x|twitter)\.com$/i.test(location.hostname);
+
+  // Returns the post the video sits in, with the post's own text for a file
+  // name: the page title is the timeline's, which would name the file after
+  // whatever the browser tab happens to say.
+  function postFor(v) {
+    let el = v;
+    for (let i = 0; el && i < 20; i++) {
+      el = el.parentElement;
+      if (!el) continue;
+      if (el.tagName !== "ARTICLE") continue;
+      // The post's own permalink. The timestamp in the header is the reliable
+      // one; a link quoted in the text (a repost of someone else's post) would
+      // otherwise win and send the wrong post.
+      const stamp = el.querySelector('a[href*="/status/"] time');
+      const links = [...el.querySelectorAll('a[href*="/status/"]')];
+      const href = stamp?.closest("a")?.getAttribute("href")
+        || links.map((a) => a.getAttribute("href") || "").find((h) => /^\/[^/]+\/status\/\d+$/.test(h));
+      if (!href) continue;
+      const u = new URL(href, location.origin);
+      const m = /^\/[^/]+\/status\/\d+/.exec(u.pathname);
+      if (m) return { url: u.origin + m[0], text: (el.querySelector('[data-testid="tweetText"]')?.textContent || "").trim() };
+    }
+    // Not inside a post (a viewer opened over the timeline): fall back to the
+    // address bar, which does hold the open post.
+    const m = /^https?:\/\/[^/]+\/[^/]+\/status\/\d+/.exec(location.href);
+    return m ? { url: m[0], text: "" } : null;
+  }
+
   async function toggle() {
     if (open) { setOpen(false); return; }
     panel.classList.remove("q", "note");
     setOpen(true);
     if (/(^|\.)youtube\.com$/i.test(location.hostname) && (await youtubeMenu())) return;
+    if (onTwitter()) {
+      const post = postFor(video);
+      if (!post) { note("找不到这个视频所属的推文，请点开这条推文后再点下载。"); return; }
+      const name = (post.text || "X 视频").replace(/[\\/:*?"<>|]+/g, " ").replace(/\s+/g, " ").trim().slice(0, 100) || "X 视频";
+      return grab(post.url, `${name}.mp4`);
+    }
     let res;
     try { res = await chrome.runtime.sendMessage({ type: "media" }); } catch { res = { items: [] }; }
     // Any site: if the player loaded a stream (HLS or DASH), list its
