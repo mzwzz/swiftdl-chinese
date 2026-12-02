@@ -47,44 +47,46 @@ export const icon = (n: IconName): string =>
 
 export interface Cat { color: string; icon: string }
 export const CATS: Record<string, Cat> = {
-  Video: { color: "#8b5cf6", icon: "video" },
-  Music: { color: "#ec4899", icon: "music" },
-  Programs: { color: "#3b82f6", icon: "app" },
-  Compressed: { color: "#f59e0b", icon: "archive" },
-  Documents: { color: "#10b981", icon: "doc" },
-  Images: { color: "#f97316", icon: "image" },
-  Other: { color: "#8b8f98", icon: "file" },
+  视频: { color: "#8b5cf6", icon: "video" },
+  音乐: { color: "#ec4899", icon: "music" },
+  程序: { color: "#3b82f6", icon: "app" },
+  压缩文件: { color: "#f59e0b", icon: "archive" },
+  文档: { color: "#10b981", icon: "doc" },
+  图片: { color: "#f97316", icon: "image" },
+  其他: { color: "#8b8f98", icon: "file" },
 };
-export const catInfo = (name: string | null | undefined): Cat => CATS[name ?? ""] || CATS.Other;
+// 显示用的短名：存储值（也是下载子文件夹名）保持不变，只改界面上看到的字。
+const CAT_LABELS: Record<string, string> = { 压缩文件: "压缩" };
+export const catLabel = (name: string | null | undefined): string => CAT_LABELS[name ?? ""] || (name ?? "");
 
-/** A file type's category: its extensions, and the folder "Sort by file type"
- *  saves it in (a name inside the download folder, or a full path). */
+export const catInfo = (name: string | null | undefined): Cat => CATS[name ?? ""] || CATS["其他"];
+
+/** 文件类型分类：扩展名集合，以及“按类型分类”保存到的子文件夹名（下载目录内名称，或完整路径）。 */
 export interface Category { name: string; folder: string; extensions: string[] }
 const BUILT_IN: [string, string][] = [
-  ["Video", "mp4 mkv avi mov webm flv wmv m4v mpg mpeg 3gp ts"],
-  ["Music", "mp3 wav flac aac ogg m4a opus wma"],
-  ["Programs", "exe msi dmg pkg deb rpm apk appimage msix bat jar"],
-  ["Compressed", "zip rar 7z tar gz tgz xz bz2 zst iso img"],
-  ["Documents", "pdf doc docx xls xlsx ppt pptx odt txt rtf epub csv md"],
-  ["Images", "jpg jpeg png gif webp svg bmp heic avif"],
+  ["视频", "mp4 mkv avi mov webm flv wmv m4v mpg mpeg 3gp ts"],
+  ["音乐", "mp3 wav flac aac ogg m4a opus wma"],
+  ["程序", "exe msi dmg pkg deb rpm apk appimage msix bat jar"],
+  ["压缩文件", "zip rar 7z tar gz tgz xz bz2 zst iso img"],
+  ["文档", "pdf doc docx xls xlsx ppt pptx odt txt rtf epub csv md"],
+  ["图片", "jpg jpeg png gif webp svg bmp heic avif"],
 ];
-/** The categories SwiftDL starts with (matches the backend). */
+/** SwiftDL 的默认分类（与后端保持一致）。 */
 export const defaultCategories = (): Category[] => BUILT_IN.map(([name, e]) => ({ name, folder: name, extensions: e.split(" ") }));
 const DEFAULTS = defaultCategories();
 
-/** The category a file name falls in, by extension. */
+/** 按扩展名判断文件名所属分类。 */
 export function catOf(name: string | null | undefined, cats: Category[] = DEFAULTS): string {
   const e = (/\.([a-z0-9]{1,10})$/i.exec(name || "") || [])[1]?.toLowerCase() || "";
-  return (e && cats.find((c) => c.extensions.includes(e))?.name) || "Other";
+  return (e && cats.find((c) => c.extensions.includes(e))?.name) || "其他";
 }
 
-/** `dir` plus a subfolder, with the separator the folder already uses. A
- *  backslash on Linux made a folder literally named "Downloads\Video" (#26). */
+/** 在 `dir` 后拼接子文件夹，并沿用文件夹原本使用的分隔符。Linux 上反斜杠会把文件夹变成字面名为 "Downloads\Video"（#26）。 */
 export const inFolder = (dir: string, sub: string) => `${dir}${dir.includes("\\") && !dir.includes("/") ? "\\" : "/"}${sub}`;
-/** A full path: /home/..., C:\..., or \\server\share. */
+/** 判断是否为完整路径：/home/...、C:\... 或 \\server\share。 */
 export const isAbsolute = (p: string) => /^([a-z]:[\\/]|[\\/])/i.test(p);
 
-/** Where a file of this category is saved by default (matches the backend). */
+/** 该分类文件默认保存到的位置（与后端保持一致）。 */
 export function catDir(s: { downloadDir: string; sortIntoCategories: boolean; categories?: Category[] }, cat: string): string {
   const folder = (s.categories || DEFAULTS).find((c) => c.name === cat)?.folder.trim() || "";
   if (!s.sortIntoCategories || !folder) return s.downloadDir;
@@ -105,18 +107,18 @@ export function dur(sec: number): string {
   if (!isFinite(sec) || sec <= 0) return "—";
   sec = Math.ceil(sec);
   const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s = sec % 60;
-  return h ? `${h}h ${m}m` : m ? `${m}m ${s}s` : `${s}s`;
+  return h ? `${h} 时 ${m} 分` : m ? `${m} 分 ${s} 秒` : `${s} 秒`;
 }
 /** A short, relative time: "Just now", "5m ago", "3:42 PM", "Yesterday", "Nov 1". */
 export function when(ms: number | null | undefined): string {
   if (!ms) return "";
   const d = new Date(ms), now = new Date();
   const mins = Math.round((now.getTime() - d.getTime()) / 60000);
-  if (mins < 1) return "Just now";
-  if (mins < 60) return `${mins}m ago`;
+  if (mins < 1) return "刚刚";
+  if (mins < 60) return `${mins} 分钟前`;
   if (d.toDateString() === now.toDateString()) return d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
   const y = new Date(now); y.setDate(now.getDate() - 1);
-  if (d.toDateString() === y.toDateString()) return "Yesterday";
+  if (d.toDateString() === y.toDateString()) return "昨天";
   return d.toLocaleDateString([], { month: "short", day: "numeric" });
 }
 const ESC: Record<string, string> = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };

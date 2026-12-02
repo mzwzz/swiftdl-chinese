@@ -258,7 +258,8 @@ impl DownloadManager {
         self.settings().category_of(filename)
     }
 
-    pub fn add(self: &Arc<Self>, req: AddRequest) -> u64 {
+    pub fn add(self: &Arc<Self>, mut req: AddRequest) -> u64 {
+        ensure_baidu_ua(&req.url, &mut req.headers);
         let filename = req.filename.trim().to_string();
         let path = swiftdl_engine::resolve_dest(&req.dir, &filename);
         // Before taking the lock: `category` takes it too (#32).
@@ -356,8 +357,25 @@ impl DownloadManager {
 
     /// Makes the computer's start-up list match the setting.
     pub fn apply_autostart(&self) {
-        use tauri_plugin_autostart::ManagerExt;
         let want = self.settings().run_at_startup;
+
+        // macOS 13+ 用 SMAppService：系统设置里显示的是 App 自己的名字和图标。
+        // 老的 LaunchAgent 方式在那里只是个没有图标的命令行条目，所以先用这个，
+        // 只有在系统不支持时才退回插件。
+        #[cfg(target_os = "macos")]
+        {
+            match crate::loginitem::set(want) {
+                Ok(()) => {
+                    crate::loginitem::remove_legacy_launch_agent();
+                    return;
+                }
+                Err(e) => {
+                    crate::log::line(&format!("start with the computer: {e}, falling back to a LaunchAgent"));
+                }
+            }
+        }
+
+        use tauri_plugin_autostart::ManagerExt;
         let launcher = self.app.autolaunch();
         match launcher.is_enabled() {
             Ok(now) if now != want => {
@@ -624,7 +642,7 @@ impl DownloadManager {
             g.confirms.insert(token, inc);
             token
         };
-        if let Err(e) = crate::windows::open(&self.app, &format!("new-{token}"), &format!("confirm={token}"), "New download") {
+        if let Err(e) = crate::windows::open(&self.app, &format!("new-{token}"), &format!("confirm={token}"), "新建下载") {
             crate::log::line(&format!("could not open the New download window: {e:#}"));
         }
     }
@@ -837,7 +855,7 @@ impl DownloadManager {
         }
         if let Some(name) = notify {
             use tauri_plugin_notification::NotificationExt;
-            let _ = self.app.notification().builder().title("Download complete").body(name).show();
+            let _ = self.app.notification().builder().title("下载完成").body(name).show();
         }
         if let Some(path) = unpack {
             let app = self.app.clone();
@@ -1188,7 +1206,7 @@ pub fn to_header_map(headers: &[(String, String)]) -> HeaderMap {
 fn explain_error(msg: &str, resumable_progress: bool) -> String {
     let refused = ["401", "403", "410"].iter().any(|code| msg.contains(&format!("returned {code}")) || msg.contains(&format!("got {code}")));
     if refused && resumable_progress {
-        format!("The link expired. Click the download on the website again and SwiftDL continues from here. ({msg})")
+        format!("链接已过期。在网站上重新点击该下载，SwiftDL 会从当前进度继续。（{msg}）")
     } else {
         msg.to_string()
     }
@@ -1259,6 +1277,37 @@ mod checksum_tests {
     }
 }
 
+/// Baidu's netdisk CDN serves its download links only to its own client
+/// identity (`pan.baidu.com`); any other user agent gets the slowest tier,
+/// and files over 50 MiB are refused outright. Links like
+/// `https://d.pcs.baidu.com/...` or `https://*.baidupcs.com/...` therefore
+/// always go out with that identity, unless the caller set one already.
+/// The host of a URL, lowercased, without port and credentials. A tiny parser
+/// is enough here and keeps the app crate free of a direct `url` dependency.
+fn host_of(url: &str) -> Option<String> {
+    let rest = url.split_once("://")?.1;
+    let authority = rest.split(['/', '?', '#']).next()?;
+    let host = authority.rsplit_once('@').map(|(_, h)| h).unwrap_or(authority);
+    let host = host.split(':').next().unwrap_or(host);
+    Some(host.to_ascii_lowercase())
+}
+
+pub(crate) fn ensure_baidu_ua(url: &str, headers: &mut Vec<(String, String)>) {
+    let is_baidu = host_of(url.trim()).is_some_and(|host| {
+        host == "pcs.baidu.com"
+            || host == "baidupcs.com"
+            || host.ends_with(".pcs.baidu.com")
+            || host.ends_with(".baidupcs.com")
+    });
+    if !is_baidu {
+        return;
+    }
+    let has_ua = headers.iter().any(|(k, _)| k.eq_ignore_ascii_case("user-agent"));
+    if !has_ua {
+        headers.push(("User-Agent".to_string(), "pan.baidu.com".to_string()));
+    }
+}
+
 /// The quality a default means: "audio" is sound only, "best" the first (highest)
 /// video, "high" the best up to 1080p that isn't HDR.
 fn pick_quality(qs: &[crate::media::Quality], mode: &str) -> Option<usize> {
@@ -1314,14 +1363,48 @@ mod video_default_tests {
 }
 
 #[cfg(test)]
+mod baidu_ua_tests {
+    use super::ensure_baidu_ua;
+
+    #[test]
+    fn injects_for_pcs_baidu() {
+        let mut h = vec![];
+        ensure_baidu_ua("https://d.pcs.baidu.com/file/xyz?fid=1", &mut h);
+        assert_eq!(h, vec![("User-Agent".to_string(), "pan.baidu.com".to_string())]);
+    }
+
+    #[test]
+    fn injects_for_baidupcs() {
+        let mut h = vec![];
+        ensure_baidu_ua("https://d112.baidupcs.com/file/abc?dstime=1", &mut h);
+        assert_eq!(h, vec![("User-Agent".to_string(), "pan.baidu.com".to_string())]);
+    }
+
+    #[test]
+    fn keeps_existing_user_agent() {
+        let mut h = vec![("User-Agent".to_string(), "Mozilla/5.0".to_string())];
+        ensure_baidu_ua("https://d.pcs.baidu.com/file/xyz", &mut h);
+        assert_eq!(h, vec![("User-Agent".to_string(), "Mozilla/5.0".to_string())]);
+    }
+
+    #[test]
+    fn ignores_other_hosts() {
+        let mut h = vec![];
+        ensure_baidu_ua("https://github.com/rust-lang/rust/archive/main.tar.gz", &mut h);
+        assert!(h.is_empty());
+        let mut h2 = vec![];
+        ensure_baidu_ua("https://evil-pcs.baidu.com.example.com/file", &mut h2);
+        assert!(h2.is_empty(), "a lookalike domain must not match");
+    }
+}
+
+#[cfg(test)]
 mod link_refresh_tests {
     #[test]
     fn compares_names_without_the_taken_name_number() {
         let p = super::plain_name;
         assert_eq!(p("Win11_25H2.iso"), p("win11_25h2 (1).iso"));
         assert_eq!(p("report (2).pdf"), "report.pdf");
-        // A year in brackets reads like a number too; that only loosens the
-        // name check, and the size must still match.
         assert_eq!(p("Album (2024).zip"), "album.zip");
         assert_ne!(p("a.zip"), p("b.zip"));
         assert_eq!(p("noext (3)"), "noext");
@@ -1330,7 +1413,7 @@ mod link_refresh_tests {
     #[test]
     fn explains_an_expired_link() {
         let e = super::explain_error("server returned 403 Forbidden", true);
-        assert!(e.starts_with("The link expired."), "{e}");
+        assert!(e.starts_with("链接已过期"), "{e}");
         assert_eq!(super::explain_error("server returned 403 Forbidden", false), "server returned 403 Forbidden", "nothing saved yet: nothing to continue");
         assert_eq!(super::explain_error("server returned 404 Not Found", true), "server returned 404 Not Found");
     }

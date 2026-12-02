@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="dark light">
-<title>SwiftDL Remote</title>
+<title>SwiftDL 远程控制</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14.5' fill='%2317181c'/%3E%3Cg fill='%23fff' transform='translate(13 13) scale(1.1875)'%3E%3Crect x='4.5' y='3' width='4.4' height='12' rx='2.2'/%3E%3Crect x='10.9' y='3' width='4.4' height='17' rx='2.2'/%3E%3Crect x='16.7' y='3' width='4.4' height='17' rx='2.2'/%3E%3Crect x='23.1' y='3' width='4.4' height='12' rx='2.2'/%3E%3Cpath d='M6 21.5 16 28l10-6.5' fill='none' stroke='%23fff' stroke-width='4.2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/g%3E%3C/svg%3E">
 <style>
   /* The same colours and spacing as SwiftDL's own window. */
@@ -80,13 +80,13 @@
     <b>SwiftDL</b><span class="grow"></span>
     <svg id="spark" viewBox="0 0 84 22" preserveAspectRatio="none" aria-hidden="true"><path d=""/></svg><span id="speed"></span>
   </header>
-  <form class="bar" id="add"><input id="url" type="text" inputmode="url" placeholder="Paste a link to download" autocomplete="off" spellcheck="false"><button class="primary" type="submit">Download</button></form>
-  <div class="tools"><button type="button" id="pauseall">Pause all</button><button type="button" id="resumeall">Resume all</button></div>
+  <form class="bar" id="add"><input id="url" type="text" inputmode="url" placeholder="粘贴要下载的链接" autocomplete="off" spellcheck="false"><button class="primary" type="submit">下载</button></form>
+  <div class="tools"><button type="button" id="pauseall">全部暂停</button><button type="button" id="resumeall">全部继续</button></div>
   <div id="list"></div>
 </div>
 <div id="gate"><form id="gateform">
-  <div class="brand"><svg viewBox="0 0 64 64" aria-hidden="true"><rect width="64" height="64" rx="14.5" fill="#17181c"/><g fill="#fff" transform="translate(13 13) scale(1.1875)"><rect x="4.5" y="3" width="4.4" height="12" rx="2.2"/><rect x="10.9" y="3" width="4.4" height="17" rx="2.2"/><rect x="16.7" y="3" width="4.4" height="17" rx="2.2"/><rect x="23.1" y="3" width="4.4" height="12" rx="2.2"/><path d="M6 21.5 16 28l10-6.5" fill="none" stroke="#fff" stroke-width="4.2" stroke-linecap="round" stroke-linejoin="round"/></g></svg>SwiftDL Remote</div>
-  <p>Enter the secret from SwiftDL's Settings, Local API.</p><input id="secret" type="password" placeholder="Secret" autocomplete="off"><div class="bad" id="bad"></div><button class="primary" type="submit">Connect</button></form></div>
+  <div class="brand"><svg viewBox="0 0 64 64" aria-hidden="true"><rect width="64" height="64" rx="14.5" fill="#17181c"/><g fill="#fff" transform="translate(13 13) scale(1.1875)"><rect x="4.5" y="3" width="4.4" height="12" rx="2.2"/><rect x="10.9" y="3" width="4.4" height="17" rx="2.2"/><rect x="16.7" y="3" width="4.4" height="17" rx="2.2"/><rect x="23.1" y="3" width="4.4" height="12" rx="2.2"/><path d="M6 21.5 16 28l10-6.5" fill="none" stroke="#fff" stroke-width="4.2" stroke-linecap="round" stroke-linejoin="round"/></g></svg>SwiftDL 远程控制</div>
+  <p>输入 SwiftDL「设置 → 本地 API」里的密钥。</p><input id="secret" type="password" placeholder="密钥" autocomplete="off"><div class="bad" id="bad"></div><button class="primary" type="submit">连接</button></form></div>
 <div id="toast"></div>
 <script>
 const $ = (id) => document.getElementById(id);
@@ -139,16 +139,16 @@ const I = {
 function row(d) {
   const total = Number(d.totalLength), done = Number(d.completedLength), speed = Number(d.downloadSpeed);
   const pct = total ? Math.min(100, (done / total) * 100) : d.status === "complete" ? 100 : 0;
-  const file = base(d.files?.[0]?.path) || "Download", e = ext(file);
-  const act = d.status === "active" || d.status === "waiting" ? `<button data-a="pause" title="Pause">${I.pause}</button>` : d.status === "paused" ? `<button data-a="resume" title="Resume">${I.play}</button>` : d.status === "error" ? `<button data-a="resume" title="Retry">${I.retry}</button>` : "";
+  const file = base(d.files?.[0]?.path) || "下载", e = ext(file);
+  const act = d.status === "active" || d.status === "waiting" ? `<button data-a="pause" title="暂停">${I.pause}</button>` : d.status === "paused" ? `<button data-a="resume" title="继续">${I.play}</button>` : d.status === "error" ? `<button data-a="resume" title="重试">${I.retry}</button>` : "";
   const bar = d.status === "complete" || d.status === "error" ? "" : `<span class="mini"><i style="width:${pct}%"></i></span>`;
-  const text = d.status === "active" ? `${bytes(done)} of ${bytes(total)} · ${bytes(speed)}/s${speed && total ? ` · ${clock((total - done) / speed)} left` : ""}`
-    : d.status === "complete" ? `${bytes(total || done)} · Finished`
-    : d.status === "paused" ? `${bytes(done)} of ${total ? bytes(total) : "?"} · Paused`
-    : d.status === "waiting" ? `${total ? bytes(total) : "Waiting"} · Waiting`
+  const text = d.status === "active" ? `${bytes(done)} / ${bytes(total)} · ${bytes(speed)}/s${speed && total ? ` · 剩余 ${clock((total - done) / speed)}` : ""}`
+    : d.status === "complete" ? `${bytes(total || done)} · 已完成`
+    : d.status === "paused" ? `${bytes(done)} / ${total ? bytes(total) : "?"} · 已暂停`
+    : d.status === "waiting" ? `${total ? bytes(total) : "等待中"} · 排队中`
     : "";
-  const sub = d.status === "error" ? `<span class="t err">${esc(d.errorMessage || "Failed")}</span>` : `${bar}<span class="t">${text}</span>`;
-  return `<div class="row ${d.status}" data-g="${d.gid}">${icon(d, pct)}<div class="name"><span class="n" title="${esc(file)}">${esc(file)}</span>${e ? `<span class="tag">${esc(e)}</span>` : ""}</div><div class="acts">${act}<button data-a="remove" title="Remove">${I.trash}</button></div><div class="sub">${sub}</div></div>`;
+  const sub = d.status === "error" ? `<span class="t err">${esc(d.errorMessage || "失败")}</span>` : `${bar}<span class="t">${text}</span>`;
+  return `<div class="row ${d.status}" data-g="${d.gid}">${icon(d, pct)}<div class="name"><span class="n" title="${esc(file)}">${esc(file)}</span>${e ? `<span class="tag">${esc(e)}</span>` : ""}</div><div class="acts">${act}<button data-a="remove" title="移除">${I.trash}</button></div><div class="sub">${sub}</div></div>`;
 }
 const group = (title, list, right = "") => (list.length ? `<div class="gh"><span>${title}</span><span class="gc">${list.length}</span><span class="gr">${right}</span></div>${list.map(row).join("")}` : "");
 
@@ -162,15 +162,15 @@ async function refresh() {
   let out;
   try {
     out = await rpc([["aria2.getGlobalStat"], ["aria2.tellActive", KEYS], ["aria2.tellWaiting", 0, 200, KEYS], ["aria2.tellStopped", 0, 200, KEYS]]);
-  } catch { $("speed").textContent = "Offline"; return; }
-  if (unauthorized(out[0])) { gate(secret ? "That isn't the right secret" : ""); return; }
+  } catch { $("speed").textContent = "离线"; return; }
+  if (unauthorized(out[0])) { gate(secret ? "密钥不正确" : ""); return; }
   $("gate").classList.remove("on");
   const stat = val(out[0]) || {}, now = Number(stat.downloadSpeed) || 0;
-  $("speed").textContent = now ? bytes(now) + "/s" : "Idle";
+  $("speed").textContent = now ? bytes(now) + "/s" : "空闲";
   hist.push(now); if (hist.length > 40) hist.shift(); spark();
   const active = val(out[1]) || [], waiting = val(out[2]) || [], stopped = (val(out[3]) || []).slice().reverse();
-  const html = group("Downloading", active, now ? bytes(now) + "/s" : "") + group("Waiting", waiting) + group("Finished", stopped);
-  $("list").innerHTML = html || `<p class="empty">No downloads yet.<br>Paste a link above to start one.</p>`;
+  const html = group("下载中", active, now ? bytes(now) + "/s" : "") + group("排队中", waiting) + group("已完成", stopped);
+  $("list").innerHTML = html || `<p class="empty">还没有下载任务。<br>在上方粘贴链接即可开始。</p>`;
 }
 
 function gate(msg) { $("bad").textContent = msg || ""; $("gate").classList.add("on"); $("secret").focus(); }
@@ -189,11 +189,11 @@ $("add").addEventListener("submit", async (e) => {
   const url = $("url").value.trim();
   if (!url) return;
   const r = (await rpc([["aria2.addUri", [url]]]))[0];
-  if (Array.isArray(r)) { $("url").value = ""; toast("Added"); } else toast(r?.message || "Couldn't add that");
+  if (Array.isArray(r)) { $("url").value = ""; toast("已添加"); } else toast(r?.message || "无法添加该任务");
   refresh();
 });
-$("pauseall").onclick = async () => { await rpc([["aria2.pauseAll"]]); toast("Paused everything"); refresh(); };
-$("resumeall").onclick = async () => { await rpc([["aria2.unpauseAll"]]); toast("Resumed"); refresh(); };
+$("pauseall").onclick = async () => { await rpc([["aria2.pauseAll"]]); toast("已全部暂停"); refresh(); };
+$("resumeall").onclick = async () => { await rpc([["aria2.unpauseAll"]]); toast("已全部继续"); refresh(); };
 
 // Remove asks twice: a stray tap on a phone shouldn't cancel a download.
 let armed = null, armTimer = 0;
@@ -203,7 +203,7 @@ $("list").addEventListener("click", async (e) => {
   if (!b) return;
   const gid = b.closest(".row").dataset.g, a = b.dataset.a;
   if (a === "remove") {
-    if (armed !== b) { disarm(); armed = b; b.classList.add("sure"); b.textContent = "Remove?"; clearTimeout(armTimer); armTimer = setTimeout(disarm, 3000); return; }
+    if (armed !== b) { disarm(); armed = b; b.classList.add("sure"); b.textContent = "移除？"; clearTimeout(armTimer); armTimer = setTimeout(disarm, 3000); return; }
     disarm();
   }
   await rpc([[{ pause: "aria2.pause", resume: "aria2.unpause", remove: "aria2.remove" }[a], gid]]);

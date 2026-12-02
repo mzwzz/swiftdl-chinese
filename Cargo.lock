@@ -5254,6 +5254,8 @@ dependencies = [
  "futures-util",
  "getrandom 0.3.4",
  "librqbit",
+ "objc2",
+ "objc2-app-kit",
  "os_pipe",
  "percent-encoding",
  "qrcode",
