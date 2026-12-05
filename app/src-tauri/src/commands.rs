@@ -190,7 +190,9 @@ pub fn set_zoom(m: Mgr, percent: u32) {
 #[tauri::command]
 pub fn toggle_maximize(window: tauri::WebviewWindow) {
     let max = window.is_maximized().unwrap_or(false);
-    let _ = if max { window.unmaximize() } else { window.maximize() };
+    crate::log::line(&format!("toggle_maximize: maximized={max}"));
+    let r = if max { window.unmaximize() } else { window.maximize() };
+    crate::log::line(&format!("toggle_maximize result: {r:?}"));
 }
 
 /// 主窗口顶部拖动（自绘，见 windows::drag_window_by_mouse）。

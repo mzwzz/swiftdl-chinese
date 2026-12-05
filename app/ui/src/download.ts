@@ -19,6 +19,7 @@ for (const el of document.querySelectorAll<HTMLElement>("[data-tauri-drag-region
     if (e.button !== 0) return;
     const t = e.target as HTMLElement | null;
     if (t?.closest("button, input, select, textarea, a, label, [role='button']")) return;
+    e.stopPropagation();
     e.preventDefault();
     invoke("start_window_drag").catch(() => {});
   });

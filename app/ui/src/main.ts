@@ -1350,6 +1350,9 @@ for (const el of document.querySelectorAll<HTMLElement>("[data-tauri-drag-region
     if (e.button !== 0) return;
     const t = e.target as HTMLElement | null;
     if (t?.closest("button, input, select, textarea, a, label, [role='button']")) return;
+    // 顶部几块是嵌套的（header 里还有 h-title），不拦住会触发两遍，
+    // 双击就变成"最大化又被还原"，看起来像是没反应。
+    e.stopPropagation();
     e.preventDefault();
     // 双击顶部：最大化/还原（原来是 tauri 拖动脚本顺带做的，换自绘后要自己补）。
     if (e.detail === 2) { invoke("toggle_maximize").catch(() => {}); return; }
