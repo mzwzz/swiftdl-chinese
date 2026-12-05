@@ -158,6 +158,7 @@ declare global { interface Window { __video?: unknown } }
     remove: ({ ids }) => { for (const id of ids) { const k = items.findIndex((i) => i.id === id); if (k >= 0) items.splice(k, 1); sims.delete(id); } },
     set_settings: ({ settings: s }) => { settings = s; schedule(); },
     set_zoom: ({ percent }) => { document.documentElement.style.zoom = String(percent / 100); },
+    ui_ready: () => {},
     phone_link: () => (settings.apiEnabled && settings.apiLan ? phoneReady() : { state: "off", url: null, qr: null }),
     connect_phone: () => { Object.assign(settings, { apiEnabled: true, apiLan: true, apiSecret: settings.apiSecret || "0123456789abcdef0123456789abcdef" }); return phoneReady(); },
     restart_app: () => location.reload(),

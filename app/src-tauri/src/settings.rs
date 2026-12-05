@@ -22,12 +22,12 @@ impl Default for Category {
 }
 
 const BUILT_IN: [(&str, &str); 6] = [
-    ("Video", "mp4 mkv avi mov webm flv wmv m4v mpg mpeg 3gp ts"),
-    ("Music", "mp3 wav flac aac ogg m4a opus wma"),
-    ("Programs", "exe msi dmg pkg deb rpm apk appimage msix bat jar"),
-    ("Compressed", "zip rar 7z tar gz tgz xz bz2 zst iso img"),
-    ("Documents", "pdf doc docx xls xlsx ppt pptx odt txt rtf epub csv md"),
-    ("Images", "jpg jpeg png gif webp svg bmp heic avif"),
+    ("视频", "mp4 mkv avi mov webm flv wmv m4v mpg mpeg 3gp ts"),
+    ("音乐", "mp3 wav flac aac ogg m4a opus wma"),
+    ("程序", "exe msi dmg pkg deb rpm apk appimage msix bat jar"),
+    ("压缩文件", "zip rar 7z tar gz tgz xz bz2 zst iso img"),
+    ("文档", "pdf doc docx xls xlsx ppt pptx odt txt rtf epub csv md"),
+    ("图片", "jpg jpeg png gif webp svg bmp heic avif"),
 ];
 
 pub fn default_categories() -> Vec<Category> {
@@ -119,7 +119,10 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             download_dir: PathBuf::new(),
-            connections: 8,
+            // 16 connections: Baidu's per-connection throttle for free accounts
+            // is the common bottleneck, and 16 is where measured throughput
+            // peaks (more connections makes it worse).
+            connections: 16,
             max_concurrent: 3,
             queues: std::collections::BTreeMap::new(),
             speed_limit_kib: 0,
@@ -163,14 +166,14 @@ impl Settings {
         crate::media::Extras { subtitles: self.video_subtitles.clone(), sponsorblock: self.video_sponsorblock.clone(), embed_info: self.video_embed_info }
     }
 
-    /// The category of a file name, by its extension ("Other" if none fits).
+    /// 按扩展名判断文件名所属分类；都不匹配时返回“其他”。
     pub fn category_of(&self, filename: &str) -> String {
         let ext = Path::new(filename).extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
         self.categories
             .iter()
             .find(|c| !ext.is_empty() && c.extensions.iter().any(|e| *e == ext))
             .map(|c| c.name.clone())
-            .unwrap_or_else(|| "Other".into())
+            .unwrap_or_else(|| "其他".into())
     }
 
     /// Where a file of this category goes by default.
@@ -225,31 +228,31 @@ mod tests {
     #[test]
     fn sorts_by_the_users_folders_and_extensions() {
         let mut cats = default_categories();
-        cats[0].folder = "Videos".into(); // Video
+        cats[0].folder = "视频".into(); // 视频
         cats[0].extensions.push(".MKA".into());
-        cats[1].folder = "/mnt/music/".into(); // Music
-        cats[4].folder = String::new(); // Documents: into the download folder
+        cats[1].folder = "/mnt/music/".into(); // 音乐
+        cats[4].folder = String::new(); // 文档：保存到下载目录本身
         let s = with(cats);
-        assert_eq!(s.category_of("Film.MKV"), "Video");
-        assert_eq!(s.category_of("track.mka"), "Video");
-        assert_eq!(s.category_of("noext"), "Other");
-        assert_eq!(s.category_dir("Video"), PathBuf::from("/home/me/Downloads/Videos"));
+        assert_eq!(s.category_of("Film.MKV"), "视频");
+        assert_eq!(s.category_of("track.mka"), "视频");
+        assert_eq!(s.category_of("noext"), "其他");
+        assert_eq!(s.category_dir("视频"), PathBuf::from("/home/me/Downloads/视频"));
         #[cfg(unix)]
-        assert_eq!(s.category_dir("Music"), PathBuf::from("/mnt/music"));
-        assert_eq!(s.category_dir("Documents"), PathBuf::from("/home/me/Downloads"));
-        assert_eq!(s.category_dir("Other"), PathBuf::from("/home/me/Downloads"));
+        assert_eq!(s.category_dir("音乐"), PathBuf::from("/mnt/music"));
+        assert_eq!(s.category_dir("文档"), PathBuf::from("/home/me/Downloads"));
+        assert_eq!(s.category_dir("其他"), PathBuf::from("/home/me/Downloads"));
     }
 
     #[test]
     fn an_extension_belongs_to_one_category_and_missing_ones_come_back() {
         let mut cats = default_categories();
-        cats.retain(|c| c.name != "Images");
-        cats[1].extensions.push("mp4".into()); // Music also claims mp4
+        cats.retain(|c| c.name != "图片");
+        cats[1].extensions.push("mp4".into()); // 音乐也认领 mp4
         let s = with(cats);
         assert_eq!(s.categories.len(), 6);
-        assert_eq!(s.category_of("a.mp4"), "Video");
+        assert_eq!(s.category_of("a.mp4"), "视频");
         assert!(!s.categories[1].extensions.contains(&"mp4".to_string()));
-        assert_eq!(s.category_dir("Images"), PathBuf::from("/home/me/Downloads/Images"));
+        assert_eq!(s.category_dir("图片"), PathBuf::from("/home/me/Downloads/图片"));
     }
 
     #[test]

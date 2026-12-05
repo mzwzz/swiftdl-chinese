@@ -45,5 +45,9 @@ tauri-plugin-autostart = "2.7.0"
 qrcode = { version = "0.14", default-features = false, features = ["svg"] }
 getrandom = "0.3"
 
+[target."cfg(target_os = \"macos\")".dependencies]
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["NSRunningApplication", "NSWindow"] }
+
 [target."cfg(windows)".dependencies]
 winreg = "0.56.0"

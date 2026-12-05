@@ -155,6 +155,7 @@ export interface Commands {
   open_folder: [{ id: number }, void];
   set_settings: [{ settings: Settings }, void];
   set_zoom: [{ percent: number }, void];
+  ui_ready: [void, void];
   phone_link: [void, PhoneLink];
   connect_phone: [void, PhoneLink];
   restart_app: [void, void];
