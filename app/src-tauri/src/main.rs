@@ -44,6 +44,13 @@ pub fn show_main_window(app: &AppHandle) {
         let _ = w.unminimize();
         let _ = w.show();
         let _ = w.set_focus();
+        // macOS: 刚显示的窗口，框架记录的位置和它在屏幕上的真实位置对不上。
+        // 这时从顶部按住拖动（data-tauri-drag-region），窗口会整个跳到鼠标处，
+        // 用户看到的就是「退出再打开，第一次点一下就跳到鼠标那儿」。
+        // 原地把当前位置重设一遍，框架缓存就同步了，拖动恢复正常。
+        if let Ok(p) = w.outer_position() {
+            let _ = w.set_position(tauri::Position::Physical(p));
+        }
         // The main window is built hidden and `show` lands async on macOS;
         // tao's set_focus skips invisible windows, so retry once it shows.
         let w = w.clone();
@@ -54,6 +61,10 @@ pub fn show_main_window(app: &AppHandle) {
                     continue;
                 }
                 let _ = w.set_focus();
+                // 可见之后再同步一次，兜住 show 异步落定的那一下。
+                if let Ok(p) = w.outer_position() {
+                    let _ = w.set_position(tauri::Position::Physical(p));
+                }
                 return;
             }
         });
