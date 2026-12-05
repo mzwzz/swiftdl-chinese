@@ -11,6 +11,20 @@ import { icon, CATS, catOf, catLabel, catDir, bytes, speed, dur, when, esc, host
 
 const win = currentWindow();
 
+// 小窗顶部拖动条同样改成自绘（理由见 main.ts）：tauri 的 data-tauri-drag-region
+// 在窗口刚建好时会让窗口跳到鼠标处。
+for (const el of document.querySelectorAll<HTMLElement>("[data-tauri-drag-region]")) {
+  el.removeAttribute("data-tauri-drag-region");
+  el.addEventListener("mousedown", (e) => {
+    if (e.button !== 0) return;
+    const t = e.target as HTMLElement | null;
+    if (t?.closest("button, input, select, textarea, a, label, [role='button']")) return;
+    e.preventDefault();
+    invoke("start_window_drag").catch(() => {});
+  });
+}
+
+
 const glyph = (cat: string, _name = "") => `<span class="glyph">${icon(catInfo(cat).icon)}</span>`;
 // Download windows show the full date for anything older than an hour.
 const whenFull = (ms: number | null) => {

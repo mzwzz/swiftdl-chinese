@@ -29,6 +29,39 @@ pub fn polish(window: &WebviewWindow) {
     let _ = window;
 }
 
+/// macOS: 拖动主窗口（自绘，替代 tauri 的 data-tauri-drag-region）。
+///
+/// tauri 的拖动是在 mousedown 里异步 invoke `start_dragging`，Rust 收到时
+/// `NSApp.currentEvent()` 往往已经不是那个按下事件，tao 只能拿
+/// `NSEvent.mouseLocation()` 现造一个 mousedown 再交给
+/// `performWindowDragWithEvent`；窗口刚显示时这个合成事件的坐标对不上，
+/// 窗口左上角就会直接跳到鼠标处——用户看到的就是"第一次点一下界面跳到鼠标那儿"。
+/// 这里改为自己跟鼠标：记录按下一瞬间的鼠标和窗口位置，之后按位移挪窗口，
+/// 松开（`pressedMouseButtons` 清零）就停。
+#[cfg(target_os = "macos")]
+pub fn drag_window_by_mouse(w: WebviewWindow) {
+    use objc2_app_kit::NSEvent;
+    let (start, start_win, scale) = match (unsafe { NSEvent::mouseLocation() }, w.outer_position(), w.scale_factor())
+    {
+        (m, Ok(p), Ok(s)) => (m, p, s),
+        _ => return,
+    };
+    std::thread::spawn(move || {
+        loop {
+            // 左键松开就结束（按下期间 bit0 一直是 1）。
+            if unsafe { NSEvent::pressedMouseButtons() } & 1 == 0 {
+                break;
+            }
+            let p = unsafe { NSEvent::mouseLocation() };
+            let dx = ((p.x - start.x) * scale).round() as i32;
+            // 屏幕坐标原点在左下，窗口位置原点在左上，y 要反过来。
+            let dy = ((start.y - p.y) * scale).round() as i32;
+            let _ = w.set_position(tauri::PhysicalPosition::new(start_win.x + dx, start_win.y + dy));
+            std::thread::sleep(std::time::Duration::from_millis(8));
+        }
+    });
+}
+
 /// Card width plus the transparent margin the page uses for its shadow.
 const WINDOW_WIDTH: f64 = 520.0 + 2.0 * 16.0;
 

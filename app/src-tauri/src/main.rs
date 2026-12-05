@@ -231,6 +231,8 @@ fn main() {
             commands::get_state,
             commands::set_zoom,
             commands::ui_ready,
+            commands::start_window_drag,
+            commands::toggle_maximize,
             commands::phone_link,
             commands::connect_phone,
             commands::restart_app,

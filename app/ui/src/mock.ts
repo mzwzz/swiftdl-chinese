@@ -159,6 +159,8 @@ declare global { interface Window { __video?: unknown } }
     set_settings: ({ settings: s }) => { settings = s; schedule(); },
     set_zoom: ({ percent }) => { document.documentElement.style.zoom = String(percent / 100); },
     ui_ready: () => {},
+    start_window_drag: () => {},
+    toggle_maximize: () => {},
     phone_link: () => (settings.apiEnabled && settings.apiLan ? phoneReady() : { state: "off", url: null, qr: null }),
     connect_phone: () => { Object.assign(settings, { apiEnabled: true, apiLan: true, apiSecret: settings.apiSecret || "0123456789abcdef0123456789abcdef" }); return phoneReady(); },
     restart_app: () => location.reload(),

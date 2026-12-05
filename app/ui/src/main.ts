@@ -1340,6 +1340,23 @@ function ingest(items: Item[]) {
   if (document.hidden) { renderPending = true; return; }
   render();
 }
+// 顶部拖动条：不用 tauri 的 data-tauri-drag-region。
+// 它的实现是 mousedown 里异步 invoke start_dragging，窗口刚打开时 Rust 那边拿到的
+// 不是按下事件，tao 会用合成事件去拖，窗口左上角会直接跳到鼠标处。
+// 这里改成自己跟鼠标（Rust: start_window_drag）。
+for (const el of document.querySelectorAll<HTMLElement>("[data-tauri-drag-region]")) {
+  el.removeAttribute("data-tauri-drag-region");
+  el.addEventListener("mousedown", (e) => {
+    if (e.button !== 0) return;
+    const t = e.target as HTMLElement | null;
+    if (t?.closest("button, input, select, textarea, a, label, [role='button']")) return;
+    e.preventDefault();
+    // 双击顶部：最大化/还原（原来是 tauri 拖动脚本顺带做的，换自绘后要自己补）。
+    if (e.detail === 2) { invoke("toggle_maximize").catch(() => {}); return; }
+    invoke("start_window_drag").catch(() => {});
+  });
+}
+
 async function boot() {
   hydrate();
   const s = await invoke("get_state");

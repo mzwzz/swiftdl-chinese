@@ -186,6 +186,24 @@ pub fn set_zoom(m: Mgr, percent: u32) {
     crate::main_zoom(m.app_handle(), percent);
 }
 
+/// 双击顶部：最大化 / 还原。
+#[tauri::command]
+pub fn toggle_maximize(window: tauri::WebviewWindow) {
+    let max = window.is_maximized().unwrap_or(false);
+    let _ = if max { window.unmaximize() } else { window.maximize() };
+}
+
+/// 主窗口顶部拖动（自绘，见 windows::drag_window_by_mouse）。
+#[tauri::command]
+pub fn start_window_drag(window: tauri::WebviewWindow) {
+    #[cfg(target_os = "macos")]
+    crate::windows::drag_window_by_mouse(window);
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = window.start_dragging();
+    }
+}
+
 /// 前端首屏画完后调用：到这时才显示主窗口。窗口先露脸、内容后到，
 /// 在 macOS 上看起来就是"打开时界面跳一下"（见 main.rs setup 里的显示流程）。
 #[tauri::command]

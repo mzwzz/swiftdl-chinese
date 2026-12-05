@@ -156,6 +156,8 @@ export interface Commands {
   set_settings: [{ settings: Settings }, void];
   set_zoom: [{ percent: number }, void];
   ui_ready: [void, void];
+  start_window_drag: [void, void];
+  toggle_maximize: [void, void];
   phone_link: [void, PhoneLink];
   connect_phone: [void, PhoneLink];
   restart_app: [void, void];
