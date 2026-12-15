@@ -80,6 +80,47 @@ pub fn activate_app() {
     }
 }
 
+/// macOS: 弹窗明明开了、用户却看不到时，至少弄出点动静。
+///
+/// 2026-12-15 实测（macOS 27.3）：别的 App 全屏时，它的全屏 Space 是「独占」
+/// 的——哪怕窗口用上 canJoinAllSpaces + FullScreenAuxiliary，层级拉到
+/// kCGMaximumWindowLevel，也进不去那个 Space。用一个最简的原生测试程序
+/// 同样进不去，所以这不是 SwiftDL 的问题，是系统的限制。
+/// 全屏时程序坞是收起的，Dock 弹跳看不见，所以一定要响一声。
+#[cfg(target_os = "macos")]
+fn nudge_user() {
+    use objc2_app_kit::{NSApplication, NSRequestUserAttentionType};
+    unsafe {
+        let Some(mtm) = objc2::MainThreadMarker::new() else {
+            return;
+        };
+        let app = NSApplication::sharedApplication(mtm);
+        app.requestUserAttention(NSRequestUserAttentionType::CriticalRequest);
+        objc2_app_kit::NSBeep();
+        crate::log::line("dialog opened where the user cannot see it: dock bounce + beep");
+    }
+}
+
+/// macOS: 窗口要是没落在「屏幕上正在显示的那个 Space」，就提醒用户一声。
+/// 判别用 NSWindow 的 isOnActiveSpace，不能用 tauri 的 is_focused——实测
+/// 窗口被别人全屏挡住时它照样报 focused。
+#[cfg(target_os = "macos")]
+fn nudge_if_off_space(w: &WebviewWindow) {
+    use objc2_app_kit::NSWindow;
+    let inner = w.clone();
+    let _ = w.run_on_main_thread(move || {
+        let Ok(ns) = inner.ns_window() else {
+            return;
+        };
+        unsafe {
+            let win: &NSWindow = &*(ns.cast::<NSWindow>());
+            if !win.isOnActiveSpace() {
+                nudge_user();
+            }
+        }
+    });
+}
+
 /// macOS: make a window visible on every Space, including over fullscreen
 /// apps. A normal window — even a floating one — belongs to the Space it
 /// opened on, so while the browser runs fullscreen the download dialog
@@ -99,7 +140,9 @@ fn float_over_spaces(w: &WebviewWindow) {
         unsafe {
             let win: &NSWindow = &*(ns.cast::<NSWindow>());
             win.setCollectionBehavior(
-                NSWindowCollectionBehavior::CanJoinAllSpaces | NSWindowCollectionBehavior::FullScreenAuxiliary,
+                NSWindowCollectionBehavior::CanJoinAllSpaces
+                    | NSWindowCollectionBehavior::FullScreenAuxiliary
+                    | NSWindowCollectionBehavior::IgnoresCycle,
             );
             // A plain floating level (~3-5) is not admitted into another
             // app's fullscreen Space on modern macOS; modal-panel level (8,
@@ -107,6 +150,21 @@ fn float_over_spaces(w: &WebviewWindow) {
             // periodically, because the window toolkit re-applies its own
             // always-on-top level asynchronously and would win the race.
             win.setLevel(8); // kCGModalPanelWindowLevel
+            // 关键两行（2026-12-15）：光有 canJoinAllSpaces 还不够。
+            // 弹窗是被「另一个 App 的全屏 Space」遮住的：那个 Space 里
+            // SwiftDL 不是前台 App，窗口一旦随 App 失活就被 AppKit 藏起来
+            // （hidesOnDeactivate），于是用户在自己的桌面上怎么等都等不到。
+            // 先关掉随失活隐藏，再用 orderFrontRegardless 强制定序——它不
+            // 抢激活、但能在别人全屏时把窗口摆出来。
+            win.setHidesOnDeactivate(false);
+            win.setCanHide(false);
+            win.orderFrontRegardless();
+            crate::log::line(&format!(
+                "float over Spaces: onActiveSpace={} level={} visible={}",
+                win.isOnActiveSpace(),
+                win.level(),
+                win.isVisible()
+            ));
         }
     });
 }
@@ -122,12 +180,19 @@ fn bring_to_front(w: &WebviewWindow) {
     // takes the keyboard and pulls its Space to the front.
     #[cfg(target_os = "macos")]
     {
+        // 先装好 Space 行为与层级，再把窗口显示出来：顺序反了，窗口会
+        // 按「创建时所在的那个 Space」落户，之后重设也不会挪过去
+        // （2026-12-15 浏览器全屏时弹窗跑到别的桌面就是这个原因）。
+        float_over_spaces(w);
+        let _ = w.show();
         let _ = w.run_on_main_thread(activate_app);
+        float_over_spaces(w);
     }
-    let _ = w.show();
-    let _ = w.set_always_on_top(true);
-    #[cfg(target_os = "macos")]
-    float_over_spaces(w);
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = w.show();
+        let _ = w.set_always_on_top(true);
+    }
     let _ = w.set_focus();
     // Linux desktops refuse to let a background app take focus, so also ask the
     // shell to point at the window (#24), and leave the "New download" dialog
@@ -162,13 +227,19 @@ fn bring_to_front(w: &WebviewWindow) {
             // Never turn this back into a loop. The dialogs are created with
             // .always_on_top(true), and that is what keeps them floating.
             // 两次足够（tao 的异步改层级发生在窗口刚显示时），之后收手。
-            for _ in 0..2 {
+            for i in 0..2 {
                 if !w.is_visible().unwrap_or(false) {
                     break;
                 }
                 float_over_spaces(&w);
                 if !w.is_focused().unwrap_or(false) {
                     let _ = w.run_on_main_thread(activate_app);
+                }
+                // 约 1.4 秒后窗口还不在当前显示的 Space 上：多半是被别的 App
+                // 的全屏 Space 挡着（系统不给跨过去）。响一声、跳一下 Dock，
+                // 免得用户以为没收到而反复点，攒出一串弹窗。
+                if i == 1 && w.label().starts_with("new-") {
+                    nudge_if_off_space(&w);
                 }
                 std::thread::sleep(std::time::Duration::from_millis(700));
             }

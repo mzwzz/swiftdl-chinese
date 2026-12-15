@@ -664,6 +664,17 @@ impl DownloadManager {
     }
 
     fn open_confirm_window(&self, inc: Incoming) {
+        // 同一个链接已经有一个没回答的确认窗：把它叫到前面就行，不再开新的。
+        // 弹窗落在别的桌面时用户看不见（见 windows::nudge_user），反复点
+        // 同一个下载会攒出一串一模一样的窗口。
+        let waiting = {
+            let g = self.inner.lock().unwrap();
+            g.confirms.iter().find(|(_, v)| v.url == inc.url).map(|(t, _)| *t)
+        };
+        if let Some(token) = waiting {
+            let _ = crate::windows::open(&self.app, &format!("new-{token}"), &format!("confirm={token}"), "新建下载");
+            return;
+        }
         let token = {
             let mut g = self.inner.lock().unwrap();
             let token = g.next_confirm;
