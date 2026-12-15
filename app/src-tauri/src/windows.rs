@@ -73,10 +73,35 @@ const WINDOW_WIDTH: f64 = 520.0 + 2.0 * 16.0;
 /// deprecated. Must run on the main thread.
 #[cfg(target_os = "macos")]
 pub fn activate_app() {
-    use objc2_app_kit::{NSApplicationActivationOptions, NSRunningApplication};
+    use objc2_app_kit::{NSApplication, NSApplicationActivationOptions, NSRunningApplication};
     unsafe {
         let _ = NSRunningApplication::currentApplication()
             .activateWithOptions(NSApplicationActivationOptions::ActivateIgnoringOtherApps);
+        // macOS 14 起上面那个老 API 经常被系统直接忽略（后台 App 抢不到激活），
+        // 全屏时也就不会把桌面空间切过来。补一次新 API，能抢到就抢到。
+        if let Some(mtm) = objc2::MainThreadMarker::new() {
+            let app = NSApplication::sharedApplication(mtm);
+            if !app.isActive() {
+                app.activate();
+            }
+        }
+    }
+}
+
+/// macOS: 真的把桌面空间切到 SwiftDL 这边来。
+///
+/// 2026-12-15 实测：进程内调 `NSRunningApplication.activate…` / `NSApp.activate()`
+/// 只能让 App 变成「前台」（`appActive=true`），macOS 27 不会因此把用户所在的
+/// 全屏 Space 切走，弹窗还是留在桌面那个 Space 上。而走 LaunchServices
+/// （`/usr/bin/open`）就跟用户自己点 Dock 图标一样，系统一定会把空间切过来——
+/// 这正是记忆里「用户已确认的标准交互」。
+#[cfg(target_os = "macos")]
+fn claim_focus() {
+    // GUI 进程里 macOS 会注入这个环境变量；万一没有就用固定的 bundle id。
+    let id = std::env::var("__CFBundleIdentifier").unwrap_or_else(|_| "com.swiftdl.app".to_string());
+    match std::process::Command::new("/usr/bin/open").arg("-b").arg(&id).status() {
+        Ok(s) => crate::log::line(&format!("claim_focus: open -b {id} -> {s:?}")),
+        Err(e) => crate::log::line(&format!("claim_focus failed: {e:#}")),
     }
 }
 
@@ -101,24 +126,26 @@ fn nudge_user() {
     }
 }
 
-/// macOS: 窗口要是没落在「屏幕上正在显示的那个 Space」，就提醒用户一声。
-/// 判别用 NSWindow 的 isOnActiveSpace，不能用 tauri 的 is_focused——实测
-/// 窗口被别人全屏挡住时它照样报 focused。
+/// macOS: 窗口是不是就摆在「屏幕上正在显示的那个 Space」上。
+/// 判别必须用 NSWindow 的 isOnActiveSpace——实测窗口被别人全屏挡住时，
+/// tauri 的 is_focused 照样报 true。
 #[cfg(target_os = "macos")]
-fn nudge_if_off_space(w: &WebviewWindow) {
+fn on_active_space(w: &WebviewWindow) -> bool {
     use objc2_app_kit::NSWindow;
+    let (tx, rx) = std::sync::mpsc::channel();
     let inner = w.clone();
     let _ = w.run_on_main_thread(move || {
-        let Ok(ns) = inner.ns_window() else {
-            return;
+        let on = match inner.ns_window() {
+            Ok(ns) => unsafe {
+                let win: &NSWindow = &*(ns.cast::<NSWindow>());
+                win.isOnActiveSpace()
+            },
+            Err(_) => true,
         };
-        unsafe {
-            let win: &NSWindow = &*(ns.cast::<NSWindow>());
-            if !win.isOnActiveSpace() {
-                nudge_user();
-            }
-        }
+        let _ = tx.send(on);
     });
+    // 主线程没回应就当作「在屏幕上」，宁可少打扰用户。
+    rx.recv_timeout(std::time::Duration::from_millis(600)).unwrap_or(true)
 }
 
 /// macOS: make a window visible on every Space, including over fullscreen
@@ -235,11 +262,17 @@ fn bring_to_front(w: &WebviewWindow) {
                 if !w.is_focused().unwrap_or(false) {
                     let _ = w.run_on_main_thread(activate_app);
                 }
-                // 约 1.4 秒后窗口还不在当前显示的 Space 上：多半是被别的 App
-                // 的全屏 Space 挡着（系统不给跨过去）。响一声、跳一下 Dock，
-                // 免得用户以为没收到而反复点，攒出一串弹窗。
-                if i == 1 && w.label().starts_with("new-") {
-                    nudge_if_off_space(&w);
+                // 约 1.4 秒后窗口还不在当前显示的 Space 上：用户在浏览器全屏里，
+                // 弹窗落在桌面那个 Space 上（macOS 不允许跨 App 塞进全屏 Space）。
+                // 先走 LaunchServices 把桌面空间切过来（等同用户点 Dock 图标）；
+                // 还是不行就响一声跳一下 Dock，免得用户以为没收到而反复点。
+                if i == 1 && w.label().starts_with("new-") && !on_active_space(&w) {
+                    crate::log::line("dialog is on another Space: switching the desktop over");
+                    claim_focus();
+                    std::thread::sleep(std::time::Duration::from_millis(900));
+                    if !on_active_space(&w) {
+                        let _ = w.run_on_main_thread(nudge_user);
+                    }
                 }
                 std::thread::sleep(std::time::Duration::from_millis(700));
             }
