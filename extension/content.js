@@ -159,7 +159,8 @@
     while (n >= 1024 && i < u.length - 1) { n /= 1024; i++; }
     return `${n < 10 && i ? n.toFixed(1) : Math.round(n)} ${u[i]}`;
   };
-  const extOf = (url, mime) => (/\.([a-z0-9]{2,4})(?:$|[?#])/i.exec(new URL(url).pathname) || [])[1]?.toLowerCase() || (mime.split("/")[1] || "").replace(/^x-/, "").slice(0, 4) || "mp4";
+  const MIME_EXT = { "video/quicktime": "mov", "video/x-matroska": "mkv", "video/x-msvideo": "avi", "video/x-flv": "flv", "video/x-ms-wmv": "wmv", "audio/mpeg": "mp3", "audio/x-m4a": "m4a" };
+  const extOf = (url, mime) => (/\.([a-z0-9]{2,4})(?:$|[?#])/i.exec(new URL(url).pathname) || [])[1]?.toLowerCase() || MIME_EXT[mime] || (mime.split("/")[1] || "").replace(/^x-/, "").slice(0, 4) || "mp4";
   const title = () => (document.title || "video").replace(/[\\/:*?"<>|]+/g, " ").replace(/\s+/g, " ").trim().slice(0, 120);
 
   function positionOverlay(r) {

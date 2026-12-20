@@ -4,7 +4,7 @@
 import "./styles.css";
 import { invoke, listen, $ } from "./api";
 import type { Item, Settings, IntegrationStatus, BrowserStatus, Incoming, ProbeInfo, Header, Status, Commands, PhoneLink } from "./api";
-import { icon, CATS, catOf, catLabel, parts, bytes, speed, dur, when, esc, host, segBar, defaultCategories, isAbsolute } from "./util";
+import { icon, CATS, catOf, catDir, catLabel, parts, bytes, speed, dur, when, esc, host, segBar, defaultCategories, isAbsolute } from "./util";
 import type { Category } from "./util";
 
 const target = (e: Event) => e.target as HTMLElement;
@@ -59,6 +59,9 @@ const state: State = {
   items: [], settings: null, view: "all", search: "", selected: null, picked: new Set<number>(), pending: [],
   speedHist: new Map(), totalHist: [], typesOpen: true, integration: null,
 };
+const missingIds = new Set<number>();
+let missingFetchTimer: number | null = null;
+
 const settings = (): Settings => state.settings as Settings;
 interface View { name: string; icon: string; test: (i: Item) => boolean }
 const VIEWS: Record<string, View> = {
@@ -81,17 +84,80 @@ const GROUPS: [Status, string][] = [
   ["downloading", "下载中"], ["queued", "排队中"], ["paused", "已暂停"], ["error", "失败"], ["completed", "已完成"],
 ];
 function grouped(list: Item[]) {
+  const sort = settings()?.listSortBy || "date";
   return GROUPS.map(([s, title]) => {
     const items = list.filter((i) => i.status === s);
-    // Waiting downloads are listed in the order they will start.
-    const queue = new Map(state.items.map((i, n) => [i.id, n]));
-    items.sort(s === "completed" ? (a, b) => (b.completedAt || 0) - (a.completedAt || 0)
-      : s === "queued" ? (a, b) => (queue.get(a.id) || 0) - (queue.get(b.id) || 0)
-      : (a, b) => b.addedAt - a.addedAt);
+    if (s === "queued") {
+      // Waiting downloads are listed in the order they will start.
+      const queue = new Map(state.items.map((i, n) => [i.id, n]));
+      items.sort((a, b) => (queue.get(a.id) || 0) - (queue.get(b.id) || 0));
+    } else {
+      items.sort((a, b) => {
+        if (sort === "name") {
+          const d = a.filename.localeCompare(b.filename, undefined, { sensitivity: "base" });
+          if (d) return d;
+        } else if (sort === "size") {
+          const sa = a.size ?? -1, sb = b.size ?? -1;
+          const d = sb - sa;
+          if (d) return d;
+        } else {
+          const ca = (s === "completed" ? (a.completedAt || a.addedAt) : a.addedAt);
+          const cb = (s === "completed" ? (b.completedAt || b.addedAt) : b.addedAt);
+          const d = cb - ca;
+          if (d) return d;
+        }
+        const d2 = b.addedAt - a.addedAt;
+        return d2 || a.id - b.id;
+      });
+    }
     return { s, title, items };
   }).filter((g) => g.items.length);
 }
 const orderIds = () => grouped(visible()).flatMap((g) => g.items.map((i) => i.id));
+
+function scheduleRefreshMissing() {
+  if (missingFetchTimer != null) window.clearTimeout(missingFetchTimer);
+  missingFetchTimer = window.setTimeout(() => { void refreshMissing(); }, 200);
+}
+
+async function refreshMissing() {
+  try {
+    const ids = visible().filter((i) => i.status === "completed").map((i) => i.id);
+    if (!ids.length) {
+      if (missingIds.size) {
+        const prev = new Set(missingIds);
+        missingIds.clear();
+        for (const id of prev) {
+          const el = rowEls.get(id);
+          const it = byId(id);
+          if (el && it) updateRow(el, it);
+        }
+      }
+      return;
+    }
+    const existing = await invoke("check_files_exists", { ids });
+    const existingSet = new Set(existing);
+    const nowMissing = ids.filter((id) => !existingSet.has(id));
+    const oldMissing = new Set(missingIds);
+    for (const id of existing) if (missingIds.has(id)) missingIds.delete(id);
+    for (const id of nowMissing) missingIds.add(id);
+    const added = nowMissing.filter((id) => !oldMissing.has(id));
+    const removed = [...oldMissing].filter((id) => !missingIds.has(id) && ids.includes(id));
+    const changed = [...new Set([...added, ...removed])];
+    if (changed.length) {
+      for (const id of changed) {
+        const el = rowEls.get(id);
+        const it = byId(id);
+        if (el && it) updateRow(el, it);
+      }
+    }
+  } catch {
+    // silent drop
+  }
+}
+
+
+
 
 // ---------- charts ----------
 function areaChart(canvas: HTMLCanvasElement, data: number[], { grid = false, fill = true } = {}) {
@@ -181,6 +247,15 @@ function renderHeader(list: Item[]) {
   $("h-count").textContent = list.length ? String(list.length) : "";
   $("btn-pause-all").hidden = !list.some(isActive);
   $("btn-resume-all").hidden = !list.some((i) => i.status === "paused" || i.status === "error");
+  const sortEl = document.getElementById("sort-list") as HTMLElement | null;
+  if (sortEl) {
+    const cur = settings()?.listSortBy || "date";
+    for (const b of sortEl.querySelectorAll<HTMLButtonElement>("[data-v]")) {
+      const on = b.dataset.v === cur;
+      b.classList.toggle("on", on);
+      b.setAttribute("aria-pressed", String(on));
+    }
+  }
 }
 
 // ---------- list ----------
@@ -210,7 +285,7 @@ function updateRow(el: RowEl, it: Item) {
   el.classList.toggle("sel", state.selected === it.id || state.picked.has(it.id));
   set(el, 0, statusIcon(it));
   const e = ext(it.filename);
-  set(el, 1, `<span class="r-name" title="${esc(it.filename)}">${esc(it.filename.replace(/\.[^.]+$/, "") || it.filename)}</span>${e ? `<span class="r-ext">${e}</span>` : ""}${it.status === "error" ? `<span class="r-err">${esc(it.error || "失败")}</span>` : ""}`);
+  set(el, 1, `<span class="r-name" title="${esc(it.filename)}">${esc(it.filename.replace(/\.[^.]+$/, "") || it.filename)}</span>${e ? `<span class="r-ext">${e}</span>` : ""}${it.status === "completed" && missingIds.has(it.id) ? `<span class="r-missing">文件缺失</span>` : ""}${it.status === "error" ? `<span class="r-err">${esc(it.error || "失败")}</span>` : ""}`);
   set(el, 2, meta(it));
 }
 function renderList() {
@@ -235,6 +310,7 @@ function renderList() {
   if (root.children.length !== nodes.length || nodes.some((n, i) => root.children[i] !== n)) root.replaceChildren(...nodes);
 
   $("empty").hidden = list.length > 0;
+  scheduleRefreshMissing();
   if (!list.length) {
     const q = state.search.trim();
     $("empty-title").innerHTML = q ? "没有结果" : state.items.length ? "这里没有内容" : '新建下载 <kbd>⌘N</kbd>';
@@ -502,8 +578,8 @@ function manyMenu(items: Item[], x: number, y: number) {
 function act(name: string, it: Item | null | undefined, anchor?: HTMLElement) {
   if (!it) return;
   switch (name) {
-    case "open": return void call("open_file", { id: it.id });
-    case "folder": return void call("open_folder", { id: it.id });
+    case "open": return void call("open_file", { id: it.id }).catch(() => { void refreshMissing(); });
+    case "folder": return void call("open_folder", { id: it.id }).catch(() => { void refreshMissing(); });
     case "pause": return pause([it.id]);
     case "resume": return resume([it.id]);
     case "browser": return void call("open_in_browser", { url: it.url });
@@ -621,6 +697,14 @@ $("nav").addEventListener("click", (e) => {
 });
 $("btn-pause-all").onclick = () => pause(visible().filter(isActive).map((i) => i.id));
 $("btn-resume-all").onclick = () => resume(visible().filter((i: Item) => i.status === "paused" || i.status === "error").map((i) => i.id));
+document.getElementById("sort-list")?.addEventListener("click", (e) => {
+  const b = (e.target as HTMLElement).closest<HTMLButtonElement>("[data-v]");
+  if (!b?.dataset.v) return;
+  const v = b.dataset.v as Settings["listSortBy"];
+  if (!["date","name","size"].includes(v as string)) return;
+  if (settings().listSortBy === v) return;
+  void saveSettings({ ...settings(), listSortBy: v });
+});
 $("btn-add").onclick = $("empty-new").onclick = () => openComposer();
 // 侧栏的放大镜按钮已去掉（与右侧搜索框重复，用户 2026-11-18 要求）；
 // 命令面板仍可用右侧搜索框或 Ctrl/⌘ K 打开。
@@ -833,12 +917,16 @@ async function probe() {
   try {
     const info = await invoke("probe_url", { url, headers: add.headers });
     if (seq !== add.seq) return;
-    add.info = info;
-    if (!add.dirTouched) add.dir = info.dir;
+    const suggested = /\.[a-z0-9]{2,5}$/i.test(add.suggest) ? add.suggest.split(/[\\/]/).pop()! : "";
+    const name = suggested || info.filename;
+    const category = suggested ? catOf(name, settings().categories) : info.category;
+    const resolved = suggested ? { ...info, filename: name, category, dir: catDir(settings(), category) } : info;
+    add.info = resolved;
+    if (!add.dirTouched) add.dir = resolved.dir;
     // A name from the extension (e.g. the video page's title) beats a
     // generic server name like "videoplayback".
-    $("add-filename").value = /\.[a-z0-9]{2,5}$/i.test(add.suggest) ? add.suggest : info.filename;
-    $("add-tile").innerHTML = ftile(info);
+    $("add-filename").value = name;
+    $("add-tile").innerHTML = ftile(resolved);
     $("add-sub").textContent = host(url);
     $("add-file").hidden = false;
     renderChips();
@@ -1306,6 +1394,11 @@ $("form-settings").addEventListener("submit", async (e) => {
     startAt: setStartAt,
     dailyStart: $("set-daily-start").value,
     dailyEnd: $("set-daily-end").value,
+    // 中文版不检查更新：两个更新字段沿用已存的值（界面里没有入口）。
+    autoCheckUpdates: settings().autoCheckUpdates,
+    updateIntervalHours: settings().updateIntervalHours,
+    skippedUpdateVersion: settings().skippedUpdateVersion,
+    listSortBy: settings().listSortBy || "date",
   });
   $("dlg-settings").close();
   toast("设置已保存", "ok");
@@ -1372,16 +1465,18 @@ async function boot() {
   ingest(s.items);
   nextPending();
   loadIntegration();
+  void refreshMissing();
   // Every 2 s until a browser connects, so adding the extension shows up at
   // once; after that a slow check is enough. Also on coming back to the window.
   let tick = 0;
   setInterval(() => { if (!state.integration?.lastSeen || ++tick % 8 === 0) loadIntegration(); }, 2000);
   window.addEventListener("focus", () => {
     loadIntegration();
+    scheduleRefreshMissing();
     // 窗口在后台期间攒下的渲染请求，回到前台时补上（见 ingest 里的 renderPending）。
     if (renderPending) { renderPending = false; render(); }
   });
-  await listen("downloads", (e) => ingest(e.payload));
+  await listen("downloads", (e) => { ingest(e.payload); });
   // A one-time setting finished (when-done fired, or the queue's start time came).
   await listen("settings", (e) => { state.settings = e.payload; if ($("dlg-settings").open) openSettings(); });
   await listen("incoming", () => invoke("get_state").then((s) => { state.pending.push(...s.pending); nextPending(); }));

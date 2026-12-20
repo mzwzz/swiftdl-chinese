@@ -91,6 +91,14 @@ export interface Settings {
   apiSecret: string;
   /** Let other devices on the network reach the API and the web remote. */
   apiLan: boolean;
+  /** Look for a newer release on a schedule. */
+  autoCheckUpdates: boolean;
+  /** Hours between automatic update checks (1, 6, 12 or 24). */
+  updateIntervalHours: number;
+  /** The release the user skipped; empty = none. */
+  skippedUpdateVersion: string;
+  /** How the list is ordered: "date", "name" or "size". */
+  listSortBy: "date" | "name" | "size";
 }
 
 export interface Incoming {
@@ -105,7 +113,7 @@ export interface Incoming {
 }
 
 export interface AppState { items: Item[]; settings: Settings; pending: Incoming[]; version: string }
-export interface UpdateInfo { version: string; page: string; asset: string | null }
+export interface UpdateInfo { version: string; page: string; size: number; canInstall: boolean }
 /** Phone pairing: "ready" with a link and QR code, or why not. */
 export interface PhoneLink { state: "ready" | "restart" | "offline" | "off"; url: string | null; qr: string | null }
 /** The AI assistant (MCP) connection, and the program assistants start. */
@@ -175,12 +183,15 @@ export interface Commands {
   forget_confirm: [{ token: number }, void];
   show_main: [void, void];
   check_update: [void, UpdateInfo | null];
-  install_update: [{ url: string }, void];
+  set_skipped_update_version: [{ version: string }, void];
+  install_update: [{ version: string }, void];
+  check_files_exists: [{ ids: number[] }, number[]];
 }
 export interface Events {
   downloads: Item[];
   settings: Settings;
   incoming: unknown;
+  "update-progress": { phase: "downloading" | "verifying" | "starting"; downloaded: number; total: number | null };
 }
 
 // ---------- the Tauri globals (withGlobalTauri) ----------

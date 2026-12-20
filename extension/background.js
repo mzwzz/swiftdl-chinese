@@ -433,7 +433,8 @@ chrome.storage.session.get("checkedIn").then(({ checkedIn }) => {
 
 chrome.contextMenus.onClicked.addListener(async (info, tab) => {
   const url = info.linkUrl || info.srcUrl;
-  if (!url || !/^https?:/i.test(url)) return flashBadge("!", "#dc4b4b", tab?.id);
+  // The links the app takes: web, ftp and magnet (torrents).
+  if (!url || !/^(https?|ftp|magnet):/i.test(url)) return flashBadge("!", "#dc4b4b", tab?.id);
   try {
     await sendToApp({ url, referrer: info.pageUrl || tab?.url });
     flashBadge("✓", "#2f9e6a", tab?.id);

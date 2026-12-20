@@ -39,13 +39,27 @@ fn direct_url(url: &str) -> String {
 /// range, so we must download in a single stream.
 pub async fn probe(client: &Client, url: &str, headers: &header::HeaderMap) -> Result<RemoteFile> {
     let url = &direct_url(url);
-    let resp = client
+    let mut resp = client
         .get(url)
         .headers(headers.clone())
         .header(header::RANGE, "bytes=0-0")
         .send()
         .await
         .with_context(|| format!("could not connect to {url}"))?;
+
+    // Some endpoints (e.g. streaming S3-compatible responses without Content-Length)
+    // reject `Range: bytes=0-0` even though a plain GET succeeds.
+    if matches!(
+        resp.status(),
+        StatusCode::RANGE_NOT_SATISFIABLE | StatusCode::METHOD_NOT_ALLOWED | StatusCode::NOT_IMPLEMENTED
+    ) {
+        resp = client
+            .get(url)
+            .headers(headers.clone())
+            .send()
+            .await
+            .with_context(|| format!("could not connect to {url}"))?;
+    }
 
     let status = resp.status();
     if !status.is_success() {
@@ -63,21 +77,31 @@ pub async fn probe(client: &Client, url: &str, headers: &header::HeaderMap) -> R
     };
 
     let final_url = resp.url().clone();
-    let filename = header_str(h, header::CONTENT_DISPOSITION)
+    let ctype = header_str(h, header::CONTENT_TYPE).unwrap_or("").to_ascii_lowercase();
+    let raw_name = header_str(h, header::CONTENT_DISPOSITION)
         .and_then(filename_from_disposition)
         .or_else(|| filename_from_url(&final_url))
         .map(|n| sanitize(&n))
-        .filter(|n| !n.is_empty())
-        .unwrap_or_else(|| "download.bin".to_string());
+        .filter(|n| !n.is_empty());
 
     // A web page where a file should be: a sign-in or "are you sure" page.
     // Saving it as the download would only leave a small broken file.
-    let ctype = header_str(h, header::CONTENT_TYPE).unwrap_or("").to_ascii_lowercase();
     let attachment = header_str(h, header::CONTENT_DISPOSITION).is_some_and(|d| d.to_ascii_lowercase().contains("attachment"));
-    let wants_html = [".html", ".htm", ".xhtml"].iter().any(|e| filename.to_ascii_lowercase().ends_with(e));
+    let wants_html = raw_name.as_deref().is_some_and(|n| [".html", ".htm", ".xhtml"].iter().any(|e| n.to_ascii_lowercase().ends_with(e)));
     if ctype.starts_with("text/html") && !attachment && !wants_html {
         bail!("此链接是网页而非文件。该网站可能需要登录或先确认。");
     }
+
+    let inferred_ext = ext_from_mime(&ctype).or_else(|| {
+        let generic = ctype.is_empty() || ctype.starts_with("application/octet-stream") || ctype.starts_with("binary/octet-stream");
+        generic.then(|| ext_from_query(&final_url)).flatten()
+    });
+    let filename = match (raw_name, inferred_ext) {
+        (Some(name), Some(ext)) if std::path::Path::new(&name).extension().is_none() => format!("{name}.{ext}"),
+        (Some(name), _) => name,
+        (None, Some(ext)) => format!("download.{ext}"),
+        (None, None) => "download.bin".to_string(),
+    };
 
     Ok(RemoteFile {
         url: final_url.to_string(),
@@ -115,6 +139,56 @@ fn filename_from_disposition(value: &str) -> Option<String> {
 fn filename_from_url(url: &reqwest::Url) -> Option<String> {
     let last = url.path_segments()?.filter(|s| !s.is_empty()).last()?;
     Some(percent_decode_str(last).decode_utf8_lossy().into_owned())
+}
+
+/// Maps common media, image, document, and archive MIME types to a file extension.
+fn ext_from_mime(ctype: &str) -> Option<&'static str> {
+    let mime = ctype.split(';').next()?.trim().to_ascii_lowercase();
+    match mime.as_str() {
+        "video/mp4" => Some("mp4"),
+        "video/webm" => Some("webm"),
+        "video/quicktime" => Some("mov"),
+        "video/x-matroska" => Some("mkv"),
+        "video/x-msvideo" => Some("avi"),
+        "video/x-flv" => Some("flv"),
+        "video/x-ms-wmv" => Some("wmv"),
+        "video/3gpp" => Some("3gp"),
+        "video/mpeg" => Some("mpeg"),
+        "video/mp2t" => Some("ts"),
+        "audio/mpeg" => Some("mp3"),
+        "audio/mp4" | "audio/x-m4a" => Some("m4a"),
+        "audio/aac" => Some("aac"),
+        "audio/ogg" | "application/ogg" => Some("ogg"),
+        "audio/opus" => Some("opus"),
+        "audio/flac" | "audio/x-flac" => Some("flac"),
+        "audio/wav" | "audio/x-wav" | "audio/wave" => Some("wav"),
+        "image/jpeg" => Some("jpg"),
+        "image/png" => Some("png"),
+        "image/gif" => Some("gif"),
+        "image/webp" => Some("webp"),
+        "image/svg+xml" => Some("svg"),
+        "image/avif" => Some("avif"),
+        "application/pdf" => Some("pdf"),
+        "application/zip" | "application/x-zip-compressed" => Some("zip"),
+        "application/x-7z-compressed" => Some("7z"),
+        "application/vnd.rar" | "application/x-rar-compressed" => Some("rar"),
+        "application/gzip" | "application/x-gzip" => Some("gz"),
+        "application/x-tar" => Some("tar"),
+        _ => None,
+    }
+}
+
+/// Falls back to query hints such as `mime_type=video_mp4` on extensionless CDN links.
+fn ext_from_query(url: &reqwest::Url) -> Option<&'static str> {
+    for (k, v) in url.query_pairs() {
+        if matches!(k.to_ascii_lowercase().as_str(), "mime_type" | "mime" | "content-type") {
+            let normalized = if v.contains('/') { v.into_owned() } else { v.replacen('_', "/", 1) };
+            if let Some(ext) = ext_from_mime(&normalized) {
+                return Some(ext);
+            }
+        }
+    }
+    None
 }
 
 /// Strips characters Windows forbids in file names, plus any path parts.
@@ -156,5 +230,62 @@ mod tests {
     fn sanitizes() {
         assert_eq!(sanitize("../evil/na:me?.txt"), "na_me_.txt");
         assert_eq!(sanitize("trailing..."), "trailing");
+    }
+
+    #[test]
+    fn infers_extension_from_content_type_and_query_hint() {
+        assert_eq!(ext_from_mime("video/mp4; codecs=\"avc1\""), Some("mp4"));
+        assert_eq!(ext_from_mime("video/quicktime"), Some("mov"));
+        assert_eq!(ext_from_mime("audio/mpeg"), Some("mp3"));
+        assert_eq!(ext_from_mime("application/octet-stream"), None);
+        assert_eq!(ext_from_mime("text/html"), None);
+
+        let u = reqwest::Url::parse("https://cdn.example/oYVGDKrop?bt=3033&mime_type=video_mp4&vid=123").unwrap();
+        assert_eq!(ext_from_query(&u), Some("mp4"));
+    }
+
+    #[tokio::test]
+    async fn probe_appends_missing_extension_from_content_type() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for mut s in listener.incoming().flatten() {
+                let mut buf = [0u8; 1024];
+                let _ = s.read(&mut buf);
+                let _ = s.write_all(
+                    b"HTTP/1.1 206 Partial Content\r\nContent-Type: video/mp4\r\nContent-Range: bytes 0-0/10\r\nContent-Length: 1\r\nConnection: close\r\n\r\na",
+                );
+            }
+        });
+        let client = crate::build_client().unwrap();
+        let remote = probe(&client, &format!("http://127.0.0.1:{port}/oYVGDKropIADpeIJevHq"), &header::HeaderMap::new()).await.unwrap();
+        assert_eq!(remote.filename, "oYVGDKropIADpeIJevHq.mp4");
+    }
+
+    #[tokio::test]
+    async fn probe_falls_back_to_plain_get_on_416_without_content_length() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for mut s in listener.incoming().flatten() {
+                let mut buf = [0u8; 2048];
+                let n = s.read(&mut buf).unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]).to_ascii_lowercase();
+                if req.contains("\r\nrange:") {
+                    let _ = s.write_all(b"HTTP/1.1 416 Range Not Satisfiable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                } else {
+                    let _ = s.write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n5\r\nhello\r\n0\r\n\r\n",
+                    );
+                }
+            }
+        });
+        let client = crate::build_client().unwrap();
+        let remote = probe(&client, &format!("http://127.0.0.1:{port}/stream.bin"), &header::HeaderMap::new()).await.unwrap();
+        assert_eq!(remote.filename, "stream.bin");
+        assert_eq!(remote.size, None);
+        assert!(!remote.resumable);
     }
 }

@@ -102,7 +102,8 @@ async function main() {
   // The oldest stream is the player's main playlist, with every quality.
   const stream = pickStream(items);
   const title = (tab.title || "download").replace(/[\\/:*?"<>|]+/g, " ").replace(/\s+/g, " ").trim().slice(0, 120);
-  const ext = (m) => (/\.([a-z0-9]{2,4})(?:$|[?#])/i.exec(new URL(m.url).pathname) || [])[1]?.toLowerCase() || (m.mime.split("/")[1] || "mp4").replace(/^x-/, "").slice(0, 4);
+  const MIME_EXT = { "video/quicktime": "mov", "video/x-matroska": "mkv", "video/x-msvideo": "avi", "video/x-flv": "flv", "video/x-ms-wmv": "wmv", "audio/mpeg": "mp3", "audio/x-m4a": "m4a" };
+  const ext = (m) => (/\.([a-z0-9]{2,4})(?:$|[?#])/i.exec(new URL(m.url).pathname) || [])[1]?.toLowerCase() || MIME_EXT[m.mime] || (m.mime.split("/")[1] || "mp4").replace(/^x-/, "").slice(0, 4);
 
   let html = files.map((m, i) => {
     const e = ext(m);

@@ -38,10 +38,12 @@ impl Backend for Arc<DownloadManager> {
     }
 
     fn hand_over(&self, download: Value) -> Result<(), String> {
-        let inc: crate::manager::Incoming = serde_json::from_value(download).map_err(|e| format!("bad download: {e}"))?;
-        if !(inc.url.starts_with("http://") || inc.url.starts_with("https://")) {
-            return Err("only http and https links".into());
+        let mut inc: crate::manager::Incoming = serde_json::from_value(download).map_err(|e| format!("bad download: {e}"))?;
+        let trimmed = inc.url.trim().to_string();
+        if !allowed_handover_url(&trimmed) {
+            return Err("只支持 http、https、ftp 和 magnet 链接".into());
         }
+        inc.url = trimmed;
         self.incoming(inc);
         Ok(())
     }
@@ -85,6 +87,11 @@ impl Backend for Arc<DownloadManager> {
     fn remove(&self, id: u64) {
         DownloadManager::remove(self, &[id], false);
     }
+}
+
+fn allowed_handover_url(url: &str) -> bool {
+    let lower = url.to_ascii_lowercase();
+    lower.starts_with("http://") || lower.starts_with("https://") || lower.starts_with("ftp://") || lower.starts_with("magnet:")
 }
 
 const METHODS: [&str; 22] = [
@@ -445,6 +452,11 @@ mod tests {
         assert_eq!(t.0.lock().unwrap().len(), 1);
         // The plain fake doesn't take downloads.
         assert!(rpc(&fake(), "swiftdl.download", json!(["token:s3cret", { "url": "https://a.example/x.zip" }]))["error"].is_object());
+        assert!(allowed_handover_url("https://a.example/x.zip"));
+        assert!(allowed_handover_url("ftp://files.example/a.iso"));
+        assert!(allowed_handover_url("magnet:?xt=urn:btih:abc"));
+        assert!(!allowed_handover_url("file:///etc/passwd"));
+        assert!(!allowed_handover_url("javascript:alert(1)"));
     }
 
     #[test]

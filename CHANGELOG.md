@@ -6,6 +6,28 @@ uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.6.7] - 2026-12-19
+
+### Added
+- Downloaded files show a Missing file tag when the file has been moved or deleted from the save location (#39).
+- Sort the download list by name, date or file size and keep the new order after restarting (#40).
+
+### Fixed
+- Fall back to a plain GET when a server rejects the `Range: bytes=0-0` probe (e.g. HTTP 416) and keep Start download usable with unknown size (#38).
+- Automatically update `yt-dlp`, clear its cache, and retry once when a video download hits HTTP 403 Forbidden.
+
+## [0.6.6] - 2026-12-16
+
+### Added
+- Check for updates from Settings, turn automatic checks on or off, choose how often SwiftDL looks, and keep a skipped version (#34).
+
+### Changed
+- Update downloads show progress and are checked against the release's SHA256 digest before the installer runs; a mismatched download is deleted, never started (#34).
+
+### Fixed
+- Extensionless direct media links (such as CDN video URLs with `Content-Type: video/mp4`) now infer their file extension and are sorted into the matching category folder instead of Other (#36).
+- Right-click → "Download with SwiftDL" on a magnet link (or an ftp:// link) now sends the link to SwiftDL instead of flashing an error (#33).
+
 ## [0.6.5] - 2026-12-05
 
 ### Added

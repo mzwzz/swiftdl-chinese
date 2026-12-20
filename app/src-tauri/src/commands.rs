@@ -157,8 +157,16 @@ pub fn remove(m: Mgr, ids: Vec<u64>, delete_files: bool) {
 }
 
 #[tauri::command]
+pub fn check_files_exists(m: Mgr, ids: Vec<u64>) -> Vec<u64> {
+    m.files_exists(&ids)
+}
+
+#[tauri::command]
 pub fn open_file(m: Mgr, id: u64) -> Result<(), String> {
     let item = m.item(id).ok_or("not found")?;
+    if !item.path.exists() {
+        return Err("文件不在保存的位置".into());
+    }
     m.app_handle().opener().open_path(item.path.to_string_lossy(), None::<&str>).map_err(|e| e.to_string())
 }
 
@@ -177,6 +185,11 @@ pub fn open_folder(m: Mgr, id: u64) -> Result<(), String> {
 #[tauri::command]
 pub fn set_settings(m: Mgr, settings: Settings) {
     m.set_settings(settings);
+}
+
+#[tauri::command]
+pub fn set_skipped_update_version(m: Mgr, version: String) {
+    m.set_skipped_update_version(version);
 }
 
 /// Interface size (#29). Zooming the whole page, rather than with CSS zoom,
@@ -428,25 +441,85 @@ pub fn open_new_download(m: Mgr, url: String) {
 
 #[tauri::command]
 pub async fn check_update(m: Mgr<'_>) -> Result<Option<crate::update::Update>, String> {
-    crate::update::check(m.client()).await.map_err(|e| {
+    let update = crate::update::check(m.client()).await.map_err(|e| {
         crate::log::line(&format!("update check failed: {e:#}"));
         format!("{e:#}")
-    })
+    })?;
+    match &update {
+        Some(u) => crate::log::line(&format!(
+            "update: found version {} (can_install: {})",
+            u.version, u.can_install
+        )),
+        None => crate::log::line("update: no newer release"),
+    }
+    Ok(update)
 }
 
-/// Installs a release: on Windows downloads and runs the installer, then quits
-/// so it can replace this app; elsewhere opens the download in the browser.
+/// Installs the update the UI showed, re-checked here so the webview never
+/// picks the asset: on Windows the verified installer is downloaded, the app
+/// state is saved, then the installer runs and the app quits so it can replace
+/// this build; elsewhere the re-checked release page opens in the browser.
+/// Refuses when nothing newer exists or the release changed since the banner
+/// was shown.
 #[tauri::command]
-pub async fn install_update(m: Mgr<'_>, url: String) -> Result<(), String> {
-    if cfg!(windows) && url.ends_with(".exe") {
-        crate::update::run_installer(m.client(), &url).await.map_err(|e| {
+pub async fn install_update(m: Mgr<'_>, version: String) -> Result<(), String> {
+    // One install at a time, regardless of what the UI shows.
+    if !crate::update::begin_install() {
+        return Err("已经有一个更新在安装中".into());
+    }
+    let update = crate::update::check(m.client()).await.map_err(|e| {
+        crate::update::end_install();
+        crate::log::line(&format!("update install failed: {e:#}"));
+        format!("{e:#}")
+    })?;
+    let Some(update) = update else {
+        crate::update::end_install();
+        crate::log::line("update install refused: already up to date");
+        return Err("已经是最新版本".into());
+    };
+    if update.version != version {
+        crate::update::end_install();
+        crate::log::line(&format!(
+            "update install refused: the release moved to {} while the banner showed {version}",
+            update.version
+        ));
+        return Err(format!(
+            "SwiftDL {} 已发布，请刷新更新提示",
+            update.version
+        ));
+    }
+    if cfg!(windows) && update.can_install {
+        let (url, name, digest, size) = update.parts();
+        // Download and verify first; only then may anything replace this app.
+        let path = crate::update::download_installer(
+            m.app_handle(),
+            m.client(),
+            &url,
+            &name,
+            digest.as_deref(),
+            size,
+        )
+        .await
+        .map_err(|e| {
+            crate::update::end_install();
             crate::log::line(&format!("update install failed: {e:#}"));
             format!("{e:#}")
         })?;
         m.save();
+        crate::update::emit_starting(m.app_handle(), size);
+        if let Err(e) = crate::update::spawn_installer(&path).await {
+            crate::update::end_install();
+            crate::log::line(&format!("update install failed: {e:#}"));
+            return Err(format!("{e:#}"));
+        }
         m.app_handle().exit(0);
         Ok(())
     } else {
-        m.app_handle().opener().open_url(url, None::<&str>).map_err(|e| e.to_string())
+        // Not exiting, so the install slot must be free for the next try.
+        crate::update::end_install();
+        m.app_handle()
+            .opener()
+            .open_url(update.page, None::<&str>)
+            .map_err(|e| e.to_string())
     }
 }

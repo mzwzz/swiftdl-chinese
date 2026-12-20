@@ -200,6 +200,7 @@ kbd {
 .r-main { display: flex; align-items: center; gap: 10px; min-width: 0; }
 .r-name { font-weight: 500; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .r-ext { flex: none; height: 18px; padding: 0 5px; border-radius: 4px; display: inline-flex; align-items: center; font-size: 10.5px; font-weight: 600; color: var(--muted); box-shadow: inset 0 0 0 1px var(--border-2); letter-spacing: .02em; }
+.r-missing { flex: none; display: inline-flex; align-items: center; height: 18px; padding: 0 6px; border-radius: 4px; background: color-mix(in srgb, var(--red) 14%, var(--panel)); color: var(--red); font-size: 11px; font-weight: 600; line-height: 1; }
 .r-err { color: var(--red); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .r-meta { display: flex; align-items: center; gap: 18px; color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .r-meta .m-speed { color: var(--text-2); font-weight: 550; min-width: 72px; text-align: right; }
@@ -230,10 +231,18 @@ kbd {
 .ob-text { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--muted); }
 .ob-text b { font-weight: 600; color: var(--text-2); margin-right: 6px; }
 .ob-actions { display: flex; align-items: center; gap: 2px; flex: none; }
-.ob-actions .link-btn { height: 26px; padding: 0 8px; border-radius: 6px; color: var(--accent); font-weight: 550; }
+.ob-actions .link-btn { height: 26px; padding: 0 8px; border-radius: 6px; color: var(--accent); font-weight: 550; white-space: nowrap; }
 .ob-actions .link-btn:hover { background: var(--accent-soft); }
 .ob-actions .sq-btn { width: 26px; height: 26px; }
 .ob-actions .sq-btn svg.ic { width: 14px; height: 14px; }
+/* Update download progress, inside the update banner */
+.up-progress {
+  position: absolute; left: 0; bottom: 0;
+  height: 3px; width: 0;
+  background: var(--accent);
+  transition: width .2s ease-out;
+}
+@media (prefers-reduced-motion: reduce) { .up-progress { transition: none; } }
 
 /* browser list */
 /* Browsers: their real logos, greyed when not installed. Status is text. */
@@ -434,6 +443,7 @@ label.set-row { cursor: default; }
 .sr-text { flex: 1; min-width: 0; }
 .sr-text b { display: block; font-weight: 550; }
 .sr-text span { display: block; margin-top: 2px; font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sr-text .set-update-status { white-space: normal; overflow-wrap: anywhere; overflow: visible; text-overflow: clip; line-height: 1.45; }
 .step { width: 24px; height: 24px; border-radius: 50%; display: grid; place-items: center; flex: none; font-size: 12px; font-weight: 600; color: var(--accent); background: var(--accent-soft); }
 code { font: 11.5px ui-monospace, "Cascadia Mono", "SF Mono", Consolas, monospace; padding: 1px 5px; border-radius: 4px; background: var(--kbd-bg); color: var(--text-2); user-select: text; }
 .set-foot { display: flex; justify-content: flex-end; gap: 8px; padding: 12px 16px; border-top: 1px solid var(--border); }
@@ -458,8 +468,11 @@ code { font: 11.5px ui-monospace, "Cascadia Mono", "SF Mono", Consolas, monospac
 .seg button { flex: 1; height: 28px; border-radius: 6px; font-size: 12.5px; font-weight: 500; color: var(--muted); white-space: nowrap; }
 .seg button:hover { color: var(--text); }
 .theme-seg { width: 240px; flex: none; }
+.sort-seg { flex: none; }
+.sort-seg button { flex: none; padding: 0 7px; }
 .seg button.on { background: var(--panel); color: var(--text); box-shadow: 0 0 0 1px var(--border), 0 1px 2px rgba(0, 0, 0, .08); }
 :root[data-theme="dark"] .seg button.on { background: var(--active); box-shadow: 0 0 0 1px var(--border); }
+.seg button:disabled { color: var(--muted); opacity: .55; cursor: default; }
 .custom { display: flex; align-items: center; gap: 8px; font-size: 12.5px; color: var(--muted); }
 .custom input { width: 90px; height: 28px; padding: 0 9px; border: 0; border-radius: 7px; box-shadow: inset 0 0 0 1px var(--border-2); background: none; outline: none; font-weight: 550; user-select: text; }
 .custom input:focus { box-shadow: inset 0 0 0 1px var(--accent), 0 0 0 3px var(--accent-soft); }
@@ -586,7 +599,7 @@ code { font: 11.5px ui-monospace, "Cascadia Mono", "SF Mono", Consolas, monospac
 .cat-folder .sq-btn { flex: none; width: 28px; height: 28px; }
 .cats-foot { display: flex; align-items: center; gap: 12px; font-size: 12px; padding-top: 4px; }
 .cats-foot .muted { flex: 1; line-height: 1.45; }
-.cats-foot .link-btn { flex: none; height: 26px; padding: 0 8px; border-radius: 6px; color: var(--accent); font-weight: 550; }
+.cats-foot .link-btn { flex: none; height: 26px; padding: 0 8px; border-radius: 6px; color: var(--accent); font-weight: 550; white-space: nowrap; }
 .cats-foot .link-btn:hover { background: var(--accent-soft); }
 
 /* Connect your phone */

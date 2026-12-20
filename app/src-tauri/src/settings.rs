@@ -113,6 +113,14 @@ pub struct Settings {
     pub debrid_provider: String,
     /// The service's API token. Empty = not used.
     pub debrid_token: String,
+    /// Check for updates on its own.
+    pub auto_check_updates: bool,
+    /// Hours between automatic update checks (1, 6, 12 or 24).
+    pub update_interval_hours: u32,
+    /// Version the user skipped. Empty = nothing skipped.
+    pub skipped_update_version: String,
+    /// How the list is ordered: "date", "name" or "size".
+    pub list_sort_by: String,
 }
 
 impl Default for Settings {
@@ -156,6 +164,10 @@ impl Default for Settings {
             api_lan: false,
             debrid_provider: "realdebrid".into(),
             debrid_token: String::new(),
+            auto_check_updates: true,
+            update_interval_hours: 12,
+            skipped_update_version: String::new(),
+            list_sort_by: "date".into(),
         }
     }
 }
@@ -185,6 +197,18 @@ impl Settings {
             PathBuf::from(folder)
         } else {
             self.download_dir.join(folder)
+        }
+    }
+
+    pub fn tidy_update_interval(&mut self) {
+        if !matches!(self.update_interval_hours, 1 | 6 | 12 | 24) {
+            self.update_interval_hours = 12;
+        }
+    }
+
+    pub fn tidy_list_sort_by(&mut self) {
+        if !matches!(self.list_sort_by.as_str(), "date" | "name" | "size") {
+            self.list_sort_by = "date".into();
         }
     }
 
@@ -262,5 +286,72 @@ mod tests {
         assert!(s.queues.is_empty());
         assert_eq!(s.daily_start, "");
         assert_eq!(s.daily_end, "");
+        assert!(s.auto_check_updates);
+        assert_eq!(s.update_interval_hours, 12);
+        assert_eq!(s.skipped_update_version, "");
+        assert_eq!(s.list_sort_by, "date");
+    }
+
+    #[test]
+    fn update_settings_round_trip_in_camel_case() {
+        let s = Settings {
+            auto_check_updates: false,
+            update_interval_hours: 6,
+            skipped_update_version: "0.6.6".into(),
+            ..Default::default()
+        };
+        let json = serde_json::to_string(&s).unwrap();
+        assert!(json.contains(r#""autoCheckUpdates""#));
+        assert!(json.contains(r#""updateIntervalHours""#));
+        assert!(json.contains(r#""skippedUpdateVersion""#));
+        let back: Settings = serde_json::from_str(&json).unwrap();
+        assert!(!back.auto_check_updates);
+        assert_eq!(back.update_interval_hours, 6);
+        assert_eq!(back.skipped_update_version, "0.6.6");
+    }
+
+    #[test]
+    fn invalid_update_intervals_become_twelve_hours() {
+        for hours in [0, 5, 7, 999] {
+            let mut s = Settings {
+                update_interval_hours: hours,
+                ..Default::default()
+            };
+            s.tidy_update_interval();
+            assert_eq!(s.update_interval_hours, 12);
+        }
+        for hours in [1, 6, 12, 24] {
+            let mut s = Settings {
+                update_interval_hours: hours,
+                ..Default::default()
+            };
+            s.tidy_update_interval();
+            assert_eq!(s.update_interval_hours, hours);
+        }
+    }
+
+    #[test]
+    fn list_sort_by_defaults_and_round_trips() {
+        let s: Settings = serde_json::from_str(r#"{}"#).unwrap();
+        assert_eq!(s.list_sort_by, "date");
+        let s2 = Settings { list_sort_by: "name".into(), ..Default::default() };
+        let json = serde_json::to_string(&s2).unwrap();
+        assert!(json.contains(r#""listSortBy""#));
+        let back: Settings = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.list_sort_by, "name");
+    }
+
+    #[test]
+    fn invalid_list_sort_by_becomes_date() {
+        for bad in ["", "foo", "DATE", "Name"] {
+            let mut s = Settings { list_sort_by: bad.into(), ..Default::default() };
+            s.tidy_list_sort_by();
+            assert_eq!(s.list_sort_by, "date");
+        }
+        for good in ["date", "name", "size"] {
+            let mut s = Settings { list_sort_by: good.into(), ..Default::default() };
+            s.tidy_list_sort_by();
+            assert_eq!(s.list_sort_by, good);
+        }
     }
 }

@@ -125,15 +125,27 @@ async function confirmView(token: number) {
   try {
     info = await invoke("probe_url", { url: inc.url, headers });
     const suggested = /\.[a-z0-9]{2,5}$/i.test(inc.filename || "") ? inc.filename!.split(/[\\/]/).pop() : "";
-    $("c-name").value = suggested || info.filename;
-    $("c-cat").value = info.category;
-    $("c-tile").innerHTML = glyph(info.category, $("c-name").value);
-    setDir(info.dir);
+    const name = suggested || info.filename;
+    const category = suggested ? catOf(name, settings.categories) : info.category;
+    $("c-name").value = name;
+    $("c-cat").value = category;
+    $("c-tile").innerHTML = glyph(category, name);
+    setDir(suggested ? dirFor(category) : info.dir);
     $("c-size").innerHTML = `<span>${info.size != null ? bytes(info.size) : "未知大小"}</span><span class="muted">${info.resumable ? `可续传 · 最多 ${settings.connections} 个连接` : "不可续传 · 1 个连接"}</span>`;
     $("c-start").disabled = false;
   } catch (e) {
-    $("c-name").value = inc.filename || "download";
-    $("c-size").innerHTML = `<span class="err">无法访问该文件：${esc(String(e))}</span>`;
+    let fallback = (inc.filename || "").split(/[\\/]/).pop() || "";
+    if (!fallback) {
+      try { fallback = decodeURIComponent(new URL(inc.url).pathname.split("/").filter(Boolean).pop() || ""); } catch {}
+    }
+    fallback = fallback || "download";
+    $("c-name").value = fallback;
+    const category = catOf(fallback, settings.categories);
+    $("c-cat").value = category;
+    $("c-tile").innerHTML = glyph(category, fallback);
+    setDir(dirFor(category));
+    $("c-size").innerHTML = `<span>未知大小</span><span class="err">无法检查该文件：${esc(String(e))}</span>`;
+    $("c-start").disabled = false;
   }
   styledSelect($("c-cat") as HTMLSelectElement);
   $("c-cat").onchange = () => { $("c-tile").innerHTML = glyph($("c-cat").value, $("c-name").value); if (!dirTouched) setDir(dirFor($("c-cat").value)); };

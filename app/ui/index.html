@@ -29,6 +29,11 @@
       <header class="header" data-tauri-drag-region>
         <div class="h-title" data-tauri-drag-region><span class="h-icon" id="h-icon"></span><span id="h-name">全部下载</span><span class="h-count" id="h-count"></span></div>
         <div class="h-actions">
+          <div class="seg sort-seg" id="sort-list" role="group" aria-label="排序方式">
+            <button type="button" data-v="name" title="按文件名排序">名称</button>
+            <button type="button" data-v="date" class="on" title="按添加时间排序">日期</button>
+            <button type="button" data-v="size" title="按文件大小排序">大小</button>
+          </div>
           <button class="ghost-btn" id="btn-pause-all"><i data-icon="pause"></i>全部暂停</button>
           <button class="ghost-btn" id="btn-resume-all"><i data-icon="play"></i>全部恢复</button>
           <button class="search-btn" id="btn-search"><i data-icon="search"></i><span>搜索</span><kbd>⌘K</kbd></button>

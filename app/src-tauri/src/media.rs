@@ -195,7 +195,7 @@ async fn install_macos_ytdlp(client: &Client, note: &Note) -> Result<()> {
     let zip = tools_dir().join("yt-dlp_macos.zip");
     let url = "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_macos.zip";
     fetch(client, url, &zip, note, "Getting yt-dlp").await.context("couldn't download yt-dlp")?;
-    set_note(note, "Unpacking yt-dlp");
+    set_note(note, "正在解压 yt-dlp");
     let _ = std::fs::remove_dir_all(&fresh);
     let unpacked = unpack_zip(&zip, &fresh);
     let _ = std::fs::remove_file(&zip);
@@ -371,6 +371,51 @@ fn update_in_background(ytdlp: &Path) {
     std::thread::spawn(move || {
         let _ = command(&ytdlp).arg("-U").stdout(Stdio::null()).stderr(Stdio::null()).status();
     });
+}
+
+fn is_403_error(stderr: &str) -> bool {
+    let lower = stderr.to_ascii_lowercase();
+    lower.contains("http error 403") || lower.contains("403: forbidden")
+}
+
+/// Updates yt-dlp (at most once every 10 minutes so a batch of blocked links
+/// doesn't hammer GitHub) and clears its cache before retrying a 403 failure.
+async fn refresh_ytdlp_and_cache(client: &Client, ytdlp: &Path, note: &Note) {
+    let _guard = TOOLS.lock().await;
+    let should_update = std::fs::metadata(stamp_path())
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| SystemTime::now().duration_since(t).ok())
+        .is_none_or(|age| age >= Duration::from_secs(10 * 60));
+
+    if should_update {
+        set_note(note, "正在更新 yt-dlp");
+        stamp_update();
+        if cfg!(target_os = "macos") {
+            if let Err(e) = install_macos_ytdlp(client, note).await {
+                crate::log::line(&format!("couldn't update yt-dlp after 403: {e:#}"));
+            }
+        } else {
+            let ytdlp = ytdlp.to_path_buf();
+            let res = tokio::task::spawn_blocking(move || {
+                command(&ytdlp).arg("-U").stdout(Stdio::null()).stderr(Stdio::null()).status()
+            })
+            .await;
+            if let Ok(Err(e)) = res {
+                crate::log::line(&format!("couldn't run yt-dlp -U after 403: {e:#}"));
+            }
+        }
+    }
+
+    set_note(note, "正在清理 yt-dlp 缓存");
+    let ytdlp = ytdlp.to_path_buf();
+    let res = tokio::task::spawn_blocking(move || {
+        command(&ytdlp).arg("--rm-cache-dir").stdout(Stdio::null()).stderr(Stdio::null()).status()
+    })
+    .await;
+    if let Ok(Err(e)) = res {
+        crate::log::line(&format!("couldn't clear yt-dlp cache after 403: {e:#}"));
+    }
 }
 
 /// ffmpeg itself, if we have it.
@@ -821,7 +866,7 @@ pub async fn run(client: &Client, job: Job, progress: Arc<Progress>, note: Note,
     if let Some(dir) = job.dest.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    set_note(&note, "Starting");
+    set_note(&note, "正在启动");
 
     // YouTube, looked up ahead of time: fetch the files ourselves, many
     // connections each, the way IDM does. yt-dlp is the fallback.
@@ -832,7 +877,7 @@ pub async fn run(client: &Client, job: Job, progress: Arc<Progress>, note: Note,
             Err(e) => {
                 crate::log::line(&format!("direct download of {} failed, using yt-dlp: {e:#}", job.url));
                 progress.downloaded.store(0, Ordering::Relaxed);
-                set_note(&note, "Starting");
+                set_note(&note, "正在启动");
             }
         }
     }
@@ -842,9 +887,20 @@ pub async fn run(client: &Client, job: Job, progress: Arc<Progress>, note: Note,
     let (mut exit, mut stderr) = attempt(&tools, &job, &progress, &note, &cancel, stream, merges, false).await?;
     if exit == Some(false) && js_runtime().is_some() && !cancel.is_cancelled() {
         crate::log::line(&format!("yt-dlp failed without {}, retrying with it: {}", js_runtime().unwrap_or(""), last_error(&stderr).unwrap_or_default()));
-        set_note(&note, "Starting");
+        set_note(&note, "正在启动");
         progress.downloaded.store(0, Ordering::Relaxed);
         (exit, stderr) = attempt(&tools, &job, &progress, &note, &cancel, stream, merges, true).await?;
+    }
+    // YouTube frequently returns HTTP 403 mid-download when yt-dlp or its cache
+    // is stale. Automatically update yt-dlp, clear its cache, and retry once.
+    if exit == Some(false) && !stream && !cancel.is_cancelled() && is_403_error(&stderr) {
+        crate::log::line("yt-dlp hit HTTP 403; updating yt-dlp, clearing cache, and retrying once");
+        refresh_ytdlp_and_cache(client, &tools.ytdlp, &note).await;
+        if !cancel.is_cancelled() {
+            set_note(&note, "正在重试");
+            progress.downloaded.store(0, Ordering::Relaxed);
+            (exit, stderr) = attempt(&tools, &job, &progress, &note, &cancel, stream, merges, js_runtime().is_some()).await?;
+        }
     }
     progress.connections.store(0, Ordering::Relaxed);
     *note.lock().unwrap() = None;
@@ -1328,6 +1384,15 @@ mod tests {
         assert_eq!(progress.downloaded.load(Ordering::Relaxed), 15298808 + 10202210);
         assert_eq!(progress.total.load(Ordering::Relaxed), 15298808 + 10202210);
         assert_eq!(note.lock().unwrap().as_deref(), Some("正在合并视频和音频"));
+    }
+
+    #[test]
+    fn spots_403_errors() {
+        assert!(is_403_error("ERROR: unable to download video data: HTTP Error 403: Forbidden"));
+        assert!(is_403_error("http error 403"));
+        assert!(is_403_error("403: Forbidden from youtube.com"));
+        assert!(!is_403_error("ERROR: HTTP Error 404: Not Found"));
+        assert!(!is_403_error("Video unavailable"));
     }
 }
 
